@@ -1,0 +1,1118 @@
+import { CIRCUITS } from '../src/data/circuits';
+import {
+  activateOwnerModeState,
+  buildSprintCircuitIds,
+  createNewCareer,
+  evaluateContractCounter,
+  evaluateTeamSwapOrder,
+  generateContractOffers,
+  getPlayerTeam,
+  mulberry32,
+  ownerHireOrSwapDriver,
+  ownerReleaseTeammate,
+  ownerUpgradeFacilityWithBudget,
+  ownerUpgradeStaff,
+  settleOwnerSeasonFinances,
+  SPRINT_POINTS,
+  validateCareerIntegrity,
+} from '../src/engine/careerEngine';
+import {
+  createInitialRaceGrid,
+  finalizeRaceResults,
+  generateWeatherForecast,
+  getIdealSetupForCircuit,
+  getRaceLaps,
+  getSetupPerformance,
+  getSprintLaps,
+  simulateQualifying,
+  simulateSingleLap,
+  simulateSprintQuick,
+} from '../src/engine/raceEngine';
+import {
+  CURRENT_SAVE_VERSION,
+  importSaveJSON,
+  listSaveSlots,
+  migrateCareerState,
+  saveCareerState,
+} from '../src/engine/storage';
+import {
+  CURATED_LIVERY_COLORS,
+  getDefaultTeamLivery,
+  getSpecialLiveryCostK,
+  resolvePlayerLivery,
+} from '../src/data/livery';
+import {
+  buildStandaloneCareerState,
+  EXPERIMENTAL_ACHIEVEMENTS,
+  getDailyRaceConfig,
+  HISTORICAL_SCENARIOS,
+  recordDailyOfficialResult,
+  recordSandboxResult,
+  recordScenarioResult,
+} from '../src/data/challenges';
+import { CareerState, CarSetup, HelmetConfig } from '../src/types/game';
+
+const DEFAULT_HELMET: HelmetConfig = {
+  primary: '#e10600',
+  secondary: '#111827',
+  visor: '#38bdf8',
+  pattern: 'stripes',
+};
+
+function setupMockStorage() {
+  const store = new Map<string, string>();
+  (globalThis as unknown as { localStorage: Storage }).localStorage = {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? store.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+}
+
+function makeStarter(seed: number, saveSlotId = 'slot_1') {
+  return createNewCareer({
+    name: 'Lucas Silva',
+    number: 27,
+    nationality: 'Brasil',
+    flag: '🇧🇷',
+    personality: 'Equilibrado',
+    helmet: DEFAULT_HELMET,
+    difficulty: 'Piloto',
+    ironman: false,
+    saveSlotId,
+    seed,
+  });
+}
+
+function test1_200DryStartKartRaces() {
+  console.log('=== QA EXTRA 1: 200 CORRIDAS KART COM LARGADA SECA (CLIMA / SC / BANDEIRA VERMELHA) ===');
+  const kartCircuits = CIRCUITS.filter((c) => c.tiers.includes('KART'));
+  let racesWithRain = 0;
+  let racesWithScOrVsc = 0;
+  let racesWithRedFlag = 0;
+
+  for (let i = 0; i < 200; i++) {
+    const seed = 50000 + i * 41;
+    const state = makeStarter(seed);
+    const circuit = kartCircuits[i % kartCircuits.length];
+    const totalLaps = getRaceLaps(circuit, 'KART');
+    const playerTeam = getPlayerTeam(state);
+
+    const { grid } = simulateQualifying(state, circuit, 'SECO', 'SEGURO', 0);
+    let cars = createInitialRaceGrid(state, grid, 'SECO', 'MEDIO');
+    let weather: 'SECO' | 'GAROA' | 'CHUVA_FORTE' | 'SECANDO' = 'SECO';
+    let flag: 'VERDE' | 'AMARELA' | 'SC' | 'VSC' | 'VERMELHA' = 'VERDE';
+    let wasWet = false;
+    let hadScOrVsc = false;
+    let hadRedFlag = false;
+    const rng = mulberry32(seed + 991);
+
+    for (let lap = 1; lap <= totalLaps; lap++) {
+      const res = simulateSingleLap({
+        cars,
+        lap,
+        totalLaps,
+        circuit,
+        weather,
+        flag,
+        playerPace: 'NORMAL',
+        playerTeam,
+        playerState: state,
+        pendingPitCompound: null,
+        pendingPitTimeSec: null,
+        wasWetSoFar: wasWet,
+        hadRedFlagSoFar: hadRedFlag,
+        rng,
+      });
+      cars = res.cars;
+      weather = res.newWeather;
+      flag = res.newFlag;
+      if (weather === 'GAROA' || weather === 'CHUVA_FORTE') wasWet = true;
+      if (flag === 'SC' || flag === 'VSC') hadScOrVsc = true;
+      if (flag === 'VERMELHA') hadRedFlag = true;
+    }
+
+    if (wasWet) racesWithRain++;
+    if (hadScOrVsc) racesWithScOrVsc++;
+    if (hadRedFlag) racesWithRedFlag++;
+  }
+
+  const rainPct = (racesWithRain / 200) * 100;
+  const scPct = (racesWithScOrVsc / 200) * 100;
+  const redPct = (racesWithRedFlag / 200) * 100;
+
+  console.log(`Chuva durante corrida (largada seca): ${racesWithRain}/200 (${rainPct.toFixed(1)}%)`);
+  console.log(`SC/VSC durante corrida:               ${racesWithScOrVsc}/200 (${scPct.toFixed(1)}%)`);
+  console.log(`Bandeira Vermelha durante corrida:    ${racesWithRedFlag}/200 (${redPct.toFixed(1)}%)\n`);
+
+  return { rainPct, scPct, redPct };
+}
+
+function test2_MultiannualContracts() {
+  console.log('=== QA EXTRA 2: CONTRATO MULTIANUAL & CLÁUSULA DE SAÍDA ===');
+  const base = makeStarter(7171);
+  const team = getPlayerTeam(base);
+  const highPts = { ...base.driverPoints, [base.player.id]: 240 };
+
+  const lockedState = {
+    ...base,
+    driverPoints: highPts,
+    contractTargetPosition: 8,
+    player: {
+      ...base.player,
+      contractYearsLeft: 2,
+    },
+  };
+  const offersLocked = generateContractOffers(lockedState);
+
+  const unlockedViaFlag = {
+    ...lockedState,
+    flags: { ...lockedState.flags, exit_clause_active: true },
+  };
+  const offersUnlocked = generateContractOffers(unlockedViaFlag);
+
+  console.log(
+    `Contrato vigente (2 anos, meta cumprida): ${offersLocked.length} oferta (${offersLocked[0]?.teamId}, restante=${offersLocked[0]?.years} ano)`
+  );
+  console.log(
+    `Com cláusula de saída ativa:              ${offersUnlocked.length} ofertas`
+  );
+  console.log('');
+
+  const ok =
+    offersLocked.length === 1 &&
+    offersLocked[0].teamId === team.id &&
+    offersLocked[0].years === 1 &&
+    offersUnlocked.length > 1;
+
+  if (!ok) {
+    throw new Error('Falha no teste de contrato multianual!');
+  }
+}
+
+function test3_SaveValidationAndMigration() {
+  console.log('=== QA EXTRA 3: VALIDAÇÃO & MIGRAÇÃO DE SAVE ===');
+  setupMockStorage();
+
+  // Save existing slot_1 first to test non-colliding import
+  const existingSlot1 = makeStarter(1111, 'slot_1');
+  const saveRes = saveCareerState(existingSlot1);
+  if (!saveRes.ok) throw new Error('Falha ao gravar slot_1 inicial.');
+
+  // Invalid inputs
+  const invalid1 = importSaveJSON('{broken json');
+  const invalid2 = importSaveJSON('{}');
+  const invalid3 = importSaveJSON(JSON.stringify({ tier: 'F1', year: 2026 }));
+  const ironmanJson = JSON.stringify({ ...existingSlot1, ironman: true, saveSlotId: 'ironman' });
+  const invalid4 = importSaveJSON(ironmanJson);
+
+  // Old v1 valid save missing optional v2 fields
+  const v1Raw: Record<string, unknown> = { ...makeStarter(2222, 'slot_1') };
+  delete v1Raw.saveVersion;
+  delete v1Raw.exclusiveUpgrades;
+  delete v1Raw.contractTargetPosition;
+  delete v1Raw.contractWinBonus;
+
+  const validOld = importSaveJSON(JSON.stringify(v1Raw));
+  const slotsAfter = listSaveSlots();
+
+  console.log(`JSON quebrado rejeitado:          ${!invalid1.ok}`);
+  console.log(`Objeto vazio rejeitado:           ${!invalid2.ok}`);
+  console.log(`Estrutura incompleta rejeitada:   ${!invalid3.ok}`);
+  console.log(`Save Ironman rejeitado:           ${!invalid4.ok}`);
+  console.log(`Save v1 antigo aceito:            ${validOld.ok}`);
+  if (validOld.ok) {
+    console.log(
+      `Migrado para saveVersion=${validOld.state.saveVersion} (esperado ${CURRENT_SAVE_VERSION}) | slot atribuído=${validOld.state.saveSlotId} | slot_1 preservado=${slotsAfter['slot_1']?.seed === 1111}`
+    );
+  }
+
+  const ok =
+    !invalid1.ok &&
+    !invalid2.ok &&
+    !invalid3.ok &&
+    !invalid4.ok &&
+    validOld.ok &&
+    validOld.state.saveVersion === CURRENT_SAVE_VERSION &&
+    validOld.state.saveSlotId !== 'slot_1' &&
+    slotsAfter['slot_1']?.seed === 1111 &&
+    Object.keys(slotsAfter).length === 2;
+
+  if (!ok) {
+    throw new Error('Falha no teste de validação/migração de save!');
+  }
+  console.log('');
+}
+
+function makeF1State(seed: number): CareerState {
+  const base = createNewCareer({
+    name: 'Lucas Silva',
+    number: 77,
+    nationality: 'Brasil',
+    flag: '🇧🇷',
+    personality: 'Equilibrado',
+    helmet: DEFAULT_HELMET,
+    difficulty: 'Piloto',
+    ironman: false,
+    saveSlotId: 'slot_1',
+    seed,
+  });
+  const f1Teams = base.teams.filter((t) => t.tier === 'F1').sort((a, b) => b.carRating - a.carRating);
+  const f1Team = f1Teams[Math.floor(f1Teams.length / 2)];
+  const kartTeam = base.teams.find((t) => t.drivers.includes(base.player.id))!;
+  const f1Calendar = CIRCUITS.filter((c) => c.tiers.includes('F1')).map((c) => c.id);
+  const sprintCircuitIds = buildSprintCircuitIds(f1Calendar, 2026, 'F1');
+  const midSkills = {
+    ritmo: 7,
+    racecraft: 7,
+    pneus: 7,
+    chuva: 7,
+    largada: 7,
+    qualificacao: 7,
+    defesa: 7,
+    ultrapassagem: 7,
+    resistencia: 7,
+  };
+  const displacedId = f1Team.drivers[0];
+  return {
+    ...base,
+    year: 2026,
+    tier: 'F1',
+    round: 0,
+    calendar: f1Calendar,
+    sprintCircuitIds,
+    player: {
+      ...base.player,
+      skills: midSkills,
+    },
+    drivers: base.drivers.map((d) => {
+      if (d.id === base.player.id) {
+        return { ...d, tier: 'F1', teamId: f1Team.id, isFreeAgent: false, rating: 84 };
+      }
+      if (d.id === displacedId) {
+        return { ...d, tier: 'KART', teamId: kartTeam.id, isFreeAgent: false };
+      }
+      return d;
+    }),
+    teams: base.teams.map((t) => {
+      if (t.id === f1Team.id) {
+        return { ...t, drivers: [base.player.id, t.drivers[1]].filter(Boolean) };
+      }
+      if (t.id === kartTeam.id) {
+        return { ...t, drivers: t.drivers.map((id) => (id === base.player.id ? displacedId : id)) };
+      }
+      return t;
+    }),
+  };
+}
+
+function makeFarSetup(ideal: CarSetup): CarSetup {
+  const far = (v: number) => (v >= 50 ? Math.max(0, v - 48) : Math.min(100, v + 48));
+  return {
+    wing: far(ideal.wing),
+    suspension: far(ideal.suspension),
+    brake: far(ideal.brake),
+  };
+}
+
+function test4_SetupSweetSpotVsFar() {
+  console.log('=== QA EXTRA 4: SETUP NO PONTO VS LONGE (100 CORRIDAS F1) ===');
+  const f1Circuits = CIRCUITS.filter((c) => c.tiers.includes('F1'));
+  let sweetPosSum = 0;
+  let farPosSum = 0;
+  let sweetFinishCount = 0;
+  let farFinishCount = 0;
+  let sweetTimeSum = 0;
+  let farTimeSum = 0;
+  let sweetPaceSum = 0;
+  let farPaceSum = 0;
+  let sweetWearSum = 0;
+  let farWearSum = 0;
+
+  for (let i = 0; i < 100; i++) {
+    const seed = 80000 + i * 37;
+    const state = makeF1State(seed);
+    const circuit = f1Circuits[i % f1Circuits.length];
+    const totalLaps = getRaceLaps(circuit, 'F1');
+    const playerTeam = getPlayerTeam(state);
+    const ideal = getIdealSetupForCircuit(circuit);
+    const far = makeFarSetup(ideal);
+
+    const spSweet = getSetupPerformance(ideal, circuit);
+    const spFar = getSetupPerformance(far, circuit);
+    sweetPaceSum += spSweet.paceDeltaSec;
+    farPaceSum += spFar.paceDeltaSec;
+    sweetWearSum += spSweet.wearMult;
+    farWearSum += spFar.wearMult;
+
+    const run = (setup: CarSetup) => {
+      const { grid } = simulateQualifying(state, circuit, 'SECO', 'SEGURO', 0, setup);
+      let cars = createInitialRaceGrid(state, grid, 'SECO', 'MEDIO');
+      const rng = mulberry32(seed + 555);
+      for (let lap = 1; lap <= totalLaps; lap++) {
+        const res = simulateSingleLap({
+          cars,
+          lap,
+          totalLaps,
+          circuit,
+          weather: 'SECO',
+          flag: 'VERDE',
+          playerPace: 'NORMAL',
+          playerErsMode: 'NEUTRO',
+          playerTeam,
+          playerState: state,
+          pendingPitCompound: lap === Math.floor(totalLaps / 2) ? 'DURO' : null,
+          pendingPitTimeSec: lap === Math.floor(totalLaps / 2) ? 2.5 : null,
+          playerSetup: setup,
+          rng,
+        });
+        cars = res.cars;
+      }
+      const fin = finalizeRaceResults(state, circuit, cars, [], grid[0].driverId, {
+        wasWet: false,
+        hadRedFlag: false,
+      });
+      const pCar = fin.finalOrder.find((c) => c.isPlayer)!;
+      return { pos: pCar.position, dnf: pCar.dnf, totalTimeSec: pCar.totalTimeSec };
+    };
+
+    const rSweet = run(ideal);
+    const rFar = run(far);
+    sweetPosSum += rSweet.pos;
+    farPosSum += rFar.pos;
+    if (!rSweet.dnf && !rFar.dnf) {
+      sweetTimeSum += rSweet.totalTimeSec;
+      farTimeSum += rFar.totalTimeSec;
+      sweetFinishCount++;
+      farFinishCount++;
+    }
+  }
+
+  const avgSweetPos = sweetPosSum / 100;
+  const avgFarPos = farPosSum / 100;
+  const avgSweetPace = sweetPaceSum / 100;
+  const avgFarPace = farPaceSum / 100;
+  const avgSweetWear = sweetWearSum / 100;
+  const avgFarWear = farWearSum / 100;
+  const avgTotalGap = sweetFinishCount > 0 ? (farTimeSum - sweetTimeSum) / sweetFinishCount : 0;
+
+  console.log(`Setup no ponto — delta/volta: ${avgSweetPace.toFixed(3)}s | desgaste mult: ${avgSweetWear.toFixed(2)}x | pos média: ${avgSweetPos.toFixed(2)}`);
+  console.log(`Setup longe    — delta/volta: ${avgFarPace.toFixed(3)}s | desgaste mult: ${avgFarWear.toFixed(2)}x | pos média: ${avgFarPos.toFixed(2)}`);
+  console.log(`Diferença média de posição: ${(avgFarPos - avgSweetPos).toFixed(2)} | diferença tempo total (${sweetFinishCount} provas sem DNF): +${avgTotalGap.toFixed(2)}s\n`);
+
+  if (avgSweetPos >= avgFarPos || avgFarWear <= avgSweetWear || avgTotalGap <= 5) {
+    throw new Error('Falha no teste de Setup: acerto no ponto não superou acerto longe!');
+  }
+}
+
+function test5_100F1Sprints() {
+  console.log('=== QA EXTRA 5: 100 SPRINTS F1 (PONTOS, GRID E RODÍZIO) ===');
+  const f1Circuits = CIRCUITS.filter((c) => c.tiers.includes('F1'));
+  const f1Calendar = f1Circuits.map((c) => c.id);
+  const yr1Sprints = buildSprintCircuitIds(f1Calendar, 2026, 'F1');
+  const yr2Sprints = buildSprintCircuitIds(f1Calendar, 2027, 'F1');
+  const uniqueYr1 = new Set(yr1Sprints).size;
+  const rotated = yr1Sprints.some((id, idx) => id !== yr2Sprints[idx]);
+
+  if (yr1Sprints.length !== 6 || uniqueYr1 !== 6 || !rotated) {
+    throw new Error(`Falha no rodízio de sprints: len=${yr1Sprints.length}, uniq=${uniqueYr1}, rotated=${rotated}`);
+  }
+
+  let violations = 0;
+  let totalPointsDistributed = 0;
+  let totalDnfs = 0;
+
+  for (let i = 0; i < 100; i++) {
+    const seed = 90000 + i * 29;
+    const state = makeF1State(seed);
+    const circuit = f1Circuits[i % f1Circuits.length];
+    const expectedLaps = getSprintLaps(circuit, 'F1');
+    const { grid } = simulateQualifying(state, circuit, 'SECO', 'SEGURO', 0);
+    const { sprintOrder, sprintLaps } = simulateSprintQuick({
+      state,
+      circuit,
+      grid,
+      weather: i % 5 === 0 ? 'GAROA' : 'SECO',
+      seed,
+    });
+
+    if (sprintLaps !== expectedLaps) violations++;
+    if (sprintOrder.length !== grid.length) violations++;
+    const ids = new Set(sprintOrder.map((c) => c.driverId));
+    if (ids.size !== grid.length) violations++;
+
+    // Ensure DNFs are ranked after all finishers
+    let seenDnf = false;
+    let finishers = 0;
+    let racePts = 0;
+    sprintOrder.forEach((c, idx) => {
+      if (c.position !== idx + 1) violations++;
+      if (c.dnf) {
+        seenDnf = true;
+        totalDnfs++;
+      } else {
+        if (seenDnf) violations++;
+        finishers++;
+        if (idx < SPRINT_POINTS.length) racePts += SPRINT_POINTS[idx];
+      }
+    });
+    const expectedPts = SPRINT_POINTS.slice(0, Math.min(8, finishers)).reduce((a, b) => a + b, 0);
+    if (racePts !== expectedPts) violations++;
+    totalPointsDistributed += racePts;
+
+    // Verify finalizeRaceResults with isSprint: true applies zero two-compound penalties
+    const finSprint = finalizeRaceResults(state, circuit, sprintOrder, [], grid[0].driverId, {
+      wasWet: i % 5 === 0,
+      isSprint: true,
+    });
+    if (finSprint.penaltyLogs.some((l) => l.includes('2 compostos'))) violations++;
+  }
+
+  console.log(`Sprints/ano: ${yr1Sprints.length} únicos | rodízio entre 2026→2027: ${rotated}`);
+  console.log(`100 sprints executadas | violações de pontos/grid/compostos: ${violations} | pontos totais: ${totalPointsDistributed} | DNFs totais: ${totalDnfs}\n`);
+
+  if (violations > 0) {
+    throw new Error(`Falha no teste de Sprint: ${violations} violações detectadas!`);
+  }
+}
+
+function test6_ErsAttackVsHarvest() {
+  console.log('=== QA EXTRA 6: ERS ATACAR VS COLHER (100 CORRIDAS F1) ===');
+  const f1Circuits = CIRCUITS.filter((c) => c.tiers.includes('F1'));
+  let atk6LapTimeSum = 0;
+  let col6LapTimeSum = 0;
+  let atk6Count = 0;
+  let forcedNeutralEvents = 0;
+  let atkEndErsSum = 0;
+  let colEndErsSum = 0;
+
+  for (let i = 0; i < 100; i++) {
+    const seed = 100000 + i * 53;
+    const state = makeF1State(seed);
+    const circuit = f1Circuits[i % f1Circuits.length];
+    const totalLaps = getRaceLaps(circuit, 'F1');
+    const playerTeam = getPlayerTeam(state);
+    const { grid } = simulateQualifying(state, circuit, 'SECO', 'SEGURO', 0);
+
+    const runFirst6 = (mode: 'ATACAR' | 'COLHER') => {
+      let cars = createInitialRaceGrid(state, grid, 'SECO', 'MEDIO');
+      const rng = mulberry32(seed + 123);
+      let hitForced = false;
+      let lapSum6 = 0;
+      let dnf6 = false;
+      let ersAfter6 = 80;
+      let ersStart = cars.find((c) => c.isPlayer)!.ersPercent;
+      for (let lap = 1; lap <= Math.min(10, totalLaps); lap++) {
+        const res = simulateSingleLap({
+          cars,
+          lap,
+          totalLaps,
+          circuit,
+          weather: 'SECO',
+          flag: 'VERDE',
+          playerPace: 'NORMAL',
+          playerErsMode: mode,
+          playerTeam,
+          playerState: state,
+          pendingPitCompound: null,
+          pendingPitTimeSec: null,
+          rng,
+        });
+        cars = res.cars;
+        if (res.forcedErsNeutral) hitForced = true;
+        const pCar = cars.find((c) => c.isPlayer)!;
+        if (pCar.dnf) {
+          if (lap <= 6) dnf6 = true;
+          break;
+        }
+        if (lap <= 6) {
+          lapSum6 += pCar.lastLapSec;
+          ersAfter6 = pCar.ersPercent;
+        }
+      }
+      return { lapSum6, dnf6, hitForced, ersAfter6, ersStart };
+    };
+
+    const rAtk = runFirst6('ATACAR');
+    const rCol = runFirst6('COLHER');
+    if (rAtk.ersStart !== 80) throw new Error(`ERS inicial esperado 80%, recebido ${rAtk.ersStart}%`);
+    if (rAtk.hitForced) forcedNeutralEvents++;
+    if (!rAtk.dnf6 && !rCol.dnf6) {
+      atk6LapTimeSum += rAtk.lapSum6;
+      col6LapTimeSum += rCol.lapSum6;
+      atkEndErsSum += rAtk.ersAfter6;
+      colEndErsSum += rCol.ersAfter6;
+      atk6Count++;
+    }
+  }
+
+  const avgAtk6 = atk6LapTimeSum / atk6Count;
+  const avgCol6 = col6LapTimeSum / atk6Count;
+  const perLapGain = (avgCol6 - avgAtk6) / 6;
+  const avgAtkErs = atkEndErsSum / atk6Count;
+  const avgColErs = colEndErsSum / atk6Count;
+
+  console.log(`ERS inicial: 80% | corridas válidas (6 primeiras voltas sem DNF): ${atk6Count}/100`);
+  console.log(`ATACAR (6 voltas) — tempo médio: ${avgAtk6.toFixed(3)}s | bateria após V6: ${avgAtkErs.toFixed(1)}%`);
+  console.log(`COLHER (6 voltas) — tempo médio: ${avgCol6.toFixed(3)}s | bateria após V6: ${avgColErs.toFixed(1)}%`);
+  console.log(`Ganho médio de ATACAR vs COLHER: ${perLapGain.toFixed(3)}s/volta | forçou NEUTRO ao zerar bateria (em 10 voltas): ${forcedNeutralEvents}/100\n`);
+
+  if (perLapGain < 0.25 || forcedNeutralEvents < 90 || avgAtkErs > avgColErs) {
+    throw new Error('Falha no teste de ERS!');
+  }
+}
+
+function test7_WeatherForecastAndRadar() {
+  console.log('=== QA EXTRA 7: PREVISÃO DO TEMPO COM INCERTEZA & RADAR (400 AMOSTRAS) ===');
+  const f1Circuits = CIRCUITS.filter((c) => c.tiers.includes('F1'));
+  let correctMatches = 0;
+  let maxPct = 0;
+  let maxErr = 0;
+  let radarTests = 0;
+  let radarHits = 0;
+
+  for (let i = 0; i < 400; i++) {
+    const circuit = f1Circuits[i % f1Circuits.length];
+    const totalLaps = getRaceLaps(circuit, 'F1');
+    const fc = generateWeatherForecast(circuit, totalLaps, 'SECO', 200000 + i * 19);
+    if (fc.rainProbabilityPct > maxPct) maxPct = fc.rainProbabilityPct;
+    const predictedRain = fc.rainPredictedLap !== null;
+    if (predictedRain === fc.willActuallyRain) correctMatches++;
+    if (fc.rainPredictedLap !== null && fc.rainStartLapTrue !== null) {
+      const err = Math.abs(fc.rainPredictedLap - fc.rainStartLapTrue);
+      if (err > maxErr) maxErr = err;
+    }
+
+    if (i < 40 && fc.rainStartLapTrue !== null) {
+      radarTests++;
+      const state = makeF1State(300000 + i * 11);
+      const playerTeam = getPlayerTeam(state);
+      const { grid } = simulateQualifying(state, circuit, 'SECO', 'SEGURO', 0);
+      let cars = createInitialRaceGrid(state, grid, 'SECO', 'MEDIO');
+      const rng = mulberry32(300000 + i * 17);
+      let sent = false;
+      for (let lap = 1; lap <= fc.rainStartLapTrue; lap++) {
+        const res = simulateSingleLap({
+          cars,
+          lap,
+          totalLaps,
+          circuit,
+          weather: 'SECO',
+          flag: 'VERDE',
+          playerPace: 'NORMAL',
+          playerTeam,
+          playerState: state,
+          pendingPitCompound: null,
+          pendingPitTimeSec: null,
+          forecast: fc,
+          rainWarningSent: sent,
+          rng,
+        });
+        cars = res.cars;
+        if (res.rainRadarWarning) {
+          sent = true;
+          const leadTime = fc.rainStartLapTrue - lap;
+          if (leadTime >= 2 && leadTime <= 3) radarHits++;
+        }
+      }
+    }
+  }
+
+  const accPct = (correctMatches / 400) * 100;
+  console.log(`Acerto da previsão: ${correctMatches}/400 (${accPct.toFixed(1)}%) | prob. máxima exibida: ${maxPct}% | erro máx. janela: ±${maxErr} voltas`);
+  console.log(`Alerta de radar (2–3 voltas antes): ${radarHits}/${radarTests}\n`);
+
+  if (maxPct >= 100 || maxErr > 3 || accPct < 65 || accPct > 85 || (radarTests > 0 && radarHits !== radarTests)) {
+    throw new Error('Falha no teste de previsão do tempo / radar!');
+  }
+}
+
+function test8_200ContractNegotiations() {
+  console.log('=== QA EXTRA 8: 200 NEGOCIAÇÕES DE CONTRATO (ACEITAÇÃO POR NÍVEL) ===');
+  const levels = [0, 10, 25, 50] as const;
+  const stats: Record<number, { accepted: number; counter: number; rejected: number }> = {
+    0: { accepted: 0, counter: 0, rejected: 0 },
+    10: { accepted: 0, counter: 0, rejected: 0 },
+    25: { accepted: 0, counter: 0, rejected: 0 },
+    50: { accepted: 0, counter: 0, rejected: 0 },
+  };
+
+  for (let i = 0; i < 50; i++) {
+    const seed = 410000 + i * 31;
+    const baseState = makeF1State(seed);
+    const playerPoints = { ...baseState.driverPoints, [baseState.player.id]: 80 + (i % 180) };
+    const state: CareerState = {
+      ...baseState,
+      driverPoints: playerPoints,
+      player: {
+        ...baseState.player,
+        stats: {
+          ...baseState.player.stats,
+          popularidade: 25 + (i % 70),
+          relacaoEquipe: 30 + (i % 65),
+        },
+      },
+    };
+    const offers = generateContractOffers(state);
+    const offer = offers[i % offers.length];
+    levels.forEach((boost) => {
+      const res = evaluateContractCounter({
+        state,
+        baseOffer: offer,
+        prevOffer: offer,
+        terms: {
+          salaryBoostPct: boost,
+          years: Math.max(1, Math.min(3, offer.years)) as 1 | 2 | 3,
+          exitClause: Boolean(offer.hasExitClause ?? offer.targetPosition <= 5),
+          role: offer.role,
+        },
+        round: 1,
+        seedOffset: i,
+      });
+      stats[boost][res.outcome]++;
+    });
+  }
+
+  levels.forEach((lvl) => {
+    const s = stats[lvl];
+    const pct = ((s.accepted / 50) * 100).toFixed(1);
+    console.log(
+      `Salário +${String(lvl).padStart(2, ' ')}%: aceita=${s.accepted}/50 (${pct}%) | contraproposta=${s.counter}/50 | recusada=${s.rejected}/50`
+    );
+  });
+  console.log('');
+
+  if (stats[0].accepted <= stats[25].accepted || stats[10].accepted <= stats[50].accepted) {
+    throw new Error('Falha na curva de aceitação das negociações de contrato!');
+  }
+}
+
+function test9_5OwnerModeSeasons() {
+  console.log('=== QA EXTRA 9: 5 TEMPORADAS DE MODO DONO + INTEGRIDADE + FALÊNCIA ===');
+  let state = makeF1State(550000);
+  const currentTeam = getPlayerTeam(state);
+  state = {
+    ...state,
+    player: { ...state.player, isOwnerModeUnlocked: true, balance: 120000 },
+  };
+  const act = activateOwnerModeState(state, currentTeam.id);
+  if (!act.ok) throw new Error(`Falha ao ativar modo dono: ${act.message}`);
+  state = act.state;
+
+  let maxViolations = 0;
+  let minBudget = Infinity;
+  let maxBudget = -Infinity;
+
+  for (let yr = 0; yr < 5; yr++) {
+    // Hire/swap an F1 or F2 candidate on even years, release teammate on odd years
+    const owned = state.teams.find((t) => t.id === state.player.ownedTeamId)!;
+    const mateSlot = owned.drivers.findIndex((id) => id !== state.player.id);
+    if (yr % 2 === 0 && mateSlot >= 0) {
+      const candidate = state.drivers.find(
+        (d) =>
+          !d.retired &&
+          !d.isPlayer &&
+          !owned.drivers.includes(d.id) &&
+          (d.tier === 'F1' || d.tier === 'F2') &&
+          !d.isFreeAgent &&
+          Boolean(d.teamId) &&
+          owned.budget >= Math.max(2, Math.round(d.salary / 1000))
+      );
+      if (candidate) {
+        const hireRes = ownerHireOrSwapDriver(state, candidate.id, mateSlot);
+        if (!hireRes.ok) throw new Error(`Falha contratação modo dono ano ${yr + 1}: ${hireRes.message}`);
+        state = hireRes.state;
+      }
+    } else if (mateSlot >= 0) {
+      const fireRes = ownerReleaseTeammate(state, mateSlot);
+      if (!fireRes.ok) throw new Error(`Falha dispensa modo dono ano ${yr + 1}: ${fireRes.message}`);
+      state = fireRes.state;
+    }
+
+    const vMid = validateCareerIntegrity(state);
+    maxViolations = Math.max(maxViolations, vMid.length);
+
+    // Upgrade staff & facility when affordable
+    const stUp = ownerUpgradeStaff(state, 0);
+    if (stUp.ok) state = stUp.state;
+    const facUp = ownerUpgradeFacilityWithBudget(state, 'simulador');
+    if (facUp.ok) state = facUp.state;
+
+    state = {
+      ...state,
+      year: state.year + 1,
+      ownerRdAllocation: { aero: 35, motor: 25, chassi: 20, confiabilidade: 10, pneus: 10 },
+    };
+    const estConstructorPos = 3 + (yr % 5);
+    state = settleOwnerSeasonFinances(state, estConstructorPos);
+
+    const teamAfter = state.teams.find((t) => t.id === (state.player.ownedTeamId ?? currentTeam.id))!;
+    if (!Number.isFinite(teamAfter.budget)) throw new Error('Orçamento NaN/Infinito no modo dono!');
+    minBudget = Math.min(minBudget, teamAfter.budget);
+    maxBudget = Math.max(maxBudget, teamAfter.budget);
+
+    const vEnd = validateCareerIntegrity(state);
+    maxViolations = Math.max(maxViolations, vEnd.length);
+  }
+
+  // Verify 2 consecutive negative years trigger forced sale (back to driver-only, no crash)
+  const bankruptTeamId = state.player.ownedTeamId ?? currentTeam.id;
+  let bState: CareerState = {
+    ...state,
+    ownerNegativeBudgetYears: 1,
+    teams: state.teams.map((t) => (t.id === bankruptTeamId ? { ...t, budget: -50 } : t)),
+  };
+  bState = settleOwnerSeasonFinances({ ...bState, year: bState.year + 1 }, 10);
+  const soldOk = !bState.player.isTeamOwner && !bState.player.ownedTeamId;
+  const bViolations = validateCareerIntegrity(bState).length;
+  maxViolations = Math.max(maxViolations, bViolations);
+
+  console.log(`5 temporadas concluídas | violações de integridade: ${maxViolations}`);
+  console.log(`Faixa de caixa (5 temp): US$ ${minBudget.toFixed(1)}M → US$ ${maxBudget.toFixed(1)}M`);
+  console.log(`Falência (2 anos negativos → volta a só piloto): ${soldOk} | violações pós-venda: ${bViolations}\n`);
+
+  if (maxViolations > 0 || !soldOk || maxBudget > 450 || minBudget < -80) {
+    throw new Error('Falha no teste do Modo Dono!');
+  }
+}
+
+function test10_TeamSwapOrders() {
+  console.log('=== QA EXTRA 10: ORDEM DE EQUIPE (TROCA COM CONSEQUÊNCIA) ===');
+  let highAccept = 0;
+  let lowAccept = 0;
+  for (let i = 0; i < 100; i++) {
+    if (evaluateTeamSwapOrder({ teammateRel: 85, isOwner: true, seed: 7000 + i }).accepted) highAccept++;
+    if (evaluateTeamSwapOrder({ teammateRel: 20, isOwner: false, seed: 7000 + i }).accepted) lowAccept++;
+  }
+  console.log(`Relação alta (85) + Dono: ${highAccept}/100 aceitam | Relação baixa (20): ${lowAccept}/100 aceitam\n`);
+  if (highAccept <= lowAccept + 20) {
+    throw new Error('Falha no teste de ordem de equipe!');
+  }
+}
+
+function test11_ExperimentalModesIsolation() {
+  console.log('=== QA EXTRA 11: MODOS EXPERIMENTAIS & ISOLAMENTO DE SAVE ===');
+
+  // Install clean in-memory localStorage mock preserving/restoring any prior global
+  const store = new Map<string, string>();
+  const prevLS = (globalThis as { localStorage?: Storage }).localStorage;
+  const mockLS: Storage = {
+    get length() { return store.size; },
+    clear: () => store.clear(),
+    getItem: (k: string) => store.get(k) ?? null,
+    key: (i: number) => Array.from(store.keys())[i] ?? null,
+    removeItem: (k: string) => { store.delete(k); },
+    setItem: (k: string, v: string) => { store.set(k, String(v)); },
+  };
+  (globalThis as { localStorage?: Storage }).localStorage = mockLS;
+
+  try {
+    // 1. Seed a real career save slot and snapshot it strictly
+    const career = createNewCareer({
+      name: 'Piloto Protegido',
+      number: 77,
+      nationality: 'Brasil',
+      flag: '🇧🇷',
+      personality: 'Equilibrado',
+      helmet: DEFAULT_HELMET,
+      difficulty: 'Piloto',
+      ironman: false,
+      saveSlotId: 'slot_1',
+      seed: 12345,
+    });
+    const saveRes = saveCareerState(career);
+    if (!saveRes.ok) throw new Error(`Falha ao criar save inicial de teste: ${saveRes.error}`);
+    const beforeSlots = mockLS.getItem('f1_apex_save_slots_v1');
+    const beforeActive = mockLS.getItem('f1_apex_active_slot_v1');
+    if (!beforeSlots || !beforeActive) throw new Error('Snapshot inicial do save está vazio!');
+
+    // 2. Verify >= 12 historical scenarios build and simulate cleanly
+    if (HISTORICAL_SCENARIOS.length < 12) {
+      throw new Error(`Esperava >= 12 cenários, encontrou ${HISTORICAL_SCENARIOS.length}`);
+    }
+    if (EXPERIMENTAL_ACHIEVEMENTS.length !== 3) {
+      throw new Error(`Esperava 3 conquistas experimentais, encontrou ${EXPERIMENTAL_ACHIEVEMENTS.length}`);
+    }
+
+    let scenariosOk = 0;
+    for (const sc of HISTORICAL_SCENARIOS) {
+      const circuit = CIRCUITS.find((c) => c.id === sc.circuitId);
+      if (!circuit) throw new Error(`Circuito inválido no cenário ${sc.id}: ${sc.circuitId}`);
+      const built = buildStandaloneCareerState({
+        mode: 'challenge',
+        title: sc.title,
+        subtitle: sc.subtitle,
+        seed: 700 + scenariosOk * 19,
+        tier: sc.tier,
+        teamId: sc.teamId,
+        circuit,
+        difficulty: sc.difficulty,
+        startPos: sc.startPos,
+        totalLaps: sc.totalLaps,
+        initialWeather: sc.initialWeather,
+        initialCompound: sc.initialCompound,
+        initialTyreHealth: sc.initialTyreHealth,
+        initialGapToLeaderSec: sc.initialGapToLeaderSec,
+        scriptedRainLap: sc.scriptedRainLap,
+        scriptedScLap: sc.scriptedScLap,
+        scenario: sc,
+      });
+      const pStart = built.cars.find((c) => c.isPlayer)!;
+      if (pStart.position !== sc.startPos) {
+        throw new Error(`Cenário ${sc.id}: largada esperada P${sc.startPos}, veio P${pStart.position}`);
+      }
+      let cars = built.cars;
+      let weather = sc.initialWeather;
+      let flag: 'VERDE' | 'AMARELA' | 'VSC' | 'SC' | 'VERMELHA' = 'VERDE';
+      let wasWet = weather !== 'SECO';
+      let hadRed = false;
+      const rng = mulberry32(9000 + scenariosOk * 37);
+      for (let lap = 1; lap <= sc.totalLaps; lap++) {
+        if (sc.scriptedRainLap === lap && weather === 'SECO') { weather = 'GAROA'; wasWet = true; }
+        if (sc.scriptedScLap === lap && flag === 'VERDE') { flag = 'SC'; }
+        const step = simulateSingleLap({
+          cars,
+          lap,
+          totalLaps: sc.totalLaps,
+          circuit,
+          weather,
+          flag,
+          playerPace: 'NORMAL',
+          playerErsMode: 'NEUTRO',
+          playerTeam: built.team,
+          playerState: built.state,
+          pendingPitCompound: null,
+          pendingPitTimeSec: null,
+          wasWetSoFar: wasWet,
+          hadRedFlagSoFar: hadRed,
+          rng,
+        });
+        cars = step.cars;
+        weather = step.newWeather;
+        flag = step.newFlag;
+        if (weather !== 'SECO') wasWet = true;
+        if (flag === 'VERMELHA') hadRed = true;
+      }
+      const fin = finalizeRaceResults(built.state, circuit, cars, [], cars[0].driverId, { wasWet, hadRedFlag: hadRed });
+      const pEnd = fin.finalOrder.find((c) => c.isPlayer)!;
+      recordScenarioResult(sc, pEnd.position, pEnd.dnf, wasWet);
+      scenariosOk++;
+    }
+
+    // 3. Verify Daily Race determinism, 1 official attempt/day, and consecutive streak
+    const d1a = getDailyRaceConfig('2026-12-18');
+    const d1b = getDailyRaceConfig('2026-12-18');
+    const deterministic =
+      d1a.seed === d1b.seed &&
+      d1a.circuit.id === d1b.circuit.id &&
+      d1a.teamId === d1b.teamId &&
+      d1a.startPos === d1b.startPos &&
+      d1a.totalLaps === d1b.totalLaps &&
+      d1a.initialWeather === d1b.initialWeather;
+    if (!deterministic) throw new Error('Seed diária não é determinística!');
+
+    const rDay1Official = recordDailyOfficialResult({
+      dateKey: '2026-12-18',
+      circuitId: d1a.circuit.id,
+      gpName: d1a.circuit.gpName,
+      teamName: 'Ferrari',
+      finishPos: 3,
+      dnf: false,
+      weather: d1a.initialWeather,
+    });
+    const rDay1Practice = recordDailyOfficialResult({
+      dateKey: '2026-12-18',
+      circuitId: d1a.circuit.id,
+      gpName: d1a.circuit.gpName,
+      teamName: 'Ferrari',
+      finishPos: 1,
+      dnf: false,
+      weather: d1a.initialWeather,
+    });
+    const rDay2Official = recordDailyOfficialResult({
+      dateKey: '2026-12-19',
+      circuitId: d1a.circuit.id,
+      gpName: d1a.circuit.gpName,
+      teamName: 'McLaren',
+      finishPos: 2,
+      dnf: false,
+      weather: d1a.initialWeather,
+    });
+    if (!rDay1Official.saved || rDay1Practice.saved || !rDay2Official.saved || rDay2Official.progress.streak !== 2) {
+      throw new Error('Falha nas regras de tentativa oficial / treino / sequência da Corrida do Dia!');
+    }
+
+    // 4. Verify Sandbox race execution and isolated stats
+    const sbCircuit = CIRCUITS.find((c) => c.id === 'monza')!;
+    const sbBuilt = buildStandaloneCareerState({
+      mode: 'sandbox',
+      title: 'Sandbox QA',
+      subtitle: 'Teste',
+      seed: 55555,
+      tier: 'F1',
+      teamId: 'f1_redbull',
+      circuit: sbCircuit,
+      difficulty: 'Piloto',
+      startPos: 5,
+      totalLaps: 6,
+      initialWeather: 'SECO',
+      initialCompound: 'MACIO',
+    });
+    let sbCars = sbBuilt.cars;
+    const sbRng = mulberry32(55556);
+    for (let lap = 1; lap <= 6; lap++) {
+      sbCars = simulateSingleLap({
+        cars: sbCars,
+        lap,
+        totalLaps: 6,
+        circuit: sbCircuit,
+        weather: 'SECO',
+        flag: 'VERDE',
+        playerPace: 'NORMAL',
+        playerErsMode: 'NEUTRO',
+        playerTeam: sbBuilt.team,
+        playerState: sbBuilt.state,
+        pendingPitCompound: null,
+        pendingPitTimeSec: null,
+        rng: sbRng,
+      }).cars;
+    }
+    const sbFin = finalizeRaceResults(sbBuilt.state, sbCircuit, sbCars, [], sbCars[0].driverId);
+    const sbPlayer = sbFin.finalOrder.find((c) => c.isPlayer)!;
+    const sbStats = recordSandboxResult(sbPlayer.position, sbPlayer.dnf, false);
+    if (sbStats.racesCompleted !== 1) throw new Error('Stats de sandbox não gravaram!');
+
+    // 5. STRICT ISOLATION PROOF: career save JSON must be byte-for-byte identical
+    const afterSlots = mockLS.getItem('f1_apex_save_slots_v1');
+    const afterActive = mockLS.getItem('f1_apex_active_slot_v1');
+    const slotsIdentical = beforeSlots === afterSlots;
+    const activeIdentical = beforeActive === afterActive;
+
+    console.log(`Cenários históricos validados: ${scenariosOk}/${HISTORICAL_SCENARIOS.length}`);
+    console.log(`Corrida do Dia: determinística=${deterministic} | 1ª oficial=${rDay1Official.saved} | 2ª treino bloqueada=${!rDay1Practice.saved} | streak=${rDay2Official.progress.streak}`);
+    console.log(`Sandbox: corrida executada (P${sbPlayer.position}) | conquistas exp.: ${EXPERIMENTAL_ACHIEVEMENTS.length}`);
+    console.log(`PROVA DE ISOLAMENTO: slots idênticos=${slotsIdentical} | slot ativo idêntico=${activeIdentical}\n`);
+
+    if (!slotsIdentical || !activeIdentical) {
+      throw new Error('VIOLAÇÃO DE ISOLAMENTO: modos experimentais alteraram o save de carreira!');
+    }
+  } finally {
+    if (prevLS !== undefined) {
+      (globalThis as { localStorage?: Storage }).localStorage = prevLS;
+    } else {
+      delete (globalThis as { localStorage?: Storage }).localStorage;
+    }
+  }
+}
+
+function test12_LiveryGarageAndOldSaveMigration() {
+  console.log('=== QA EXTRA 12: GARAGEM 2.5D, PINTURA & MIGRAÇÃO DE SAVE ANTIGO ===');
+  const base = makeF1State(20261218);
+  const team = getPlayerTeam(base);
+
+  // Simulate legacy save: no player.livery, legacy helmet pattern ('arrow'), no visorStyle/number
+  const legacySave: CareerState = {
+    ...base,
+    saveVersion: 1,
+    player: {
+      ...base.player,
+      livery: undefined,
+      helmet: {
+        primary: '#E10600',
+        secondary: '#FACC15',
+        visor: '#38BDF8',
+        pattern: 'arrow',
+      },
+    },
+  };
+
+  const migrated = migrateCareerState(legacySave);
+  const fallbackLivery = resolvePlayerLivery(migrated.player, team);
+  const officialLivery = getDefaultTeamLivery(team, migrated.player.number, migrated.player.surname);
+
+  const defaultMatchesTeam =
+    fallbackLivery.primaryColor === team.primaryColor &&
+    fallbackLivery.secondaryColor === team.secondaryColor &&
+    fallbackLivery.finish === 'brilhante' &&
+    fallbackLivery.pattern === officialLivery.pattern;
+
+  const helmetMigratedOk =
+    migrated.player.helmet.pattern === 'arrow' &&
+    migrated.player.helmet.visorStyle === 'espelhada' &&
+    migrated.player.helmet.number === migrated.player.number;
+
+  // Custom player livery must differ from teammate official livery
+  const customState: CareerState = {
+    ...migrated,
+    player: {
+      ...migrated.player,
+      livery: {
+        primaryColor: '#A855F7',
+        secondaryColor: '#FACC15',
+        pattern: 'carbono',
+        wheelColor: '#27F4D2',
+        finish: 'cromado',
+        carNumber: 99,
+        driverSurname: 'SENNA',
+        unlockedCarbon: true,
+        unlockedChrome: true,
+      },
+    },
+  };
+  const customResolved = resolvePlayerLivery(customState.player, team);
+  const teammateOfficial = getDefaultTeamLivery(team, 2, 'MATE');
+  const differsFromTeammate =
+    customResolved.primaryColor !== teammateOfficial.primaryColor &&
+    customResolved.pattern === 'carbono' &&
+    customResolved.finish === 'cromado';
+
+  const cost10M = getSpecialLiveryCostK(10000); // 1% = 100k
+  const costZero = getSpecialLiveryCostK(0); // Kart floor = 5k
+  const paletteCount = CURATED_LIVERY_COLORS.length;
+  const integrityViolations = validateCareerIntegrity(customState).length;
+
+  console.log(`Paleta curada: ${paletteCount} cores (esperado 24)`);
+  console.log(`Custo especial (1% salário): US$ 10M → US$ ${cost10M}k | US$ 0 → US$ ${costZero}k`);
+  console.log(`Save antigo → pintura padrão equipe: ${defaultMatchesTeam} | capacete legado ok: ${helmetMigratedOk}`);
+  console.log(`Pintura personalizada ≠ companheiro oficial: ${differsFromTeammate} | violações integridade: ${integrityViolations}\n`);
+
+  if (
+    paletteCount !== 24 ||
+    cost10M !== 100 ||
+    costZero !== 5 ||
+    !defaultMatchesTeam ||
+    !helmetMigratedOk ||
+    !differsFromTeammate ||
+    integrityViolations > 0
+  ) {
+    throw new Error('Falha no teste de Garagem 2.5D / Pintura / Migração!');
+  }
+}
+
+test1_200DryStartKartRaces();
+test2_MultiannualContracts();
+test3_SaveValidationAndMigration();
+test4_SetupSweetSpotVsFar();
+test5_100F1Sprints();
+test6_ErsAttackVsHarvest();
+test7_WeatherForecastAndRadar();
+test8_200ContractNegotiations();
+test9_5OwnerModeSeasons();
+test10_TeamSwapOrders();
+test11_ExperimentalModesIsolation();
+test12_LiveryGarageAndOldSaveMigration();
+console.log('QA EXTRA CONCLUÍDO COM SUCESSO!');

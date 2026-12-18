@@ -1,0 +1,8 @@
+{
+  "name": "F1 APEX",
+  "description": "Simulador completo de carreira de Fórmula 1 — do Kart à glória mundial, com telemetria ao vivo, decisões narrativas, contratos e desenvolvimento de carro.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

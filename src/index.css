@@ -1,0 +1,146 @@
+@import "tailwindcss";
+
+:root {
+  --team-accent: #E10600;
+  --team-accent-soft: rgba(225, 6, 0, 0.18);
+  --team-accent-glow: rgba(225, 6, 0, 0.35);
+  --font-display: 'Barlow Condensed', system-ui, sans-serif;
+  --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: #08090C;
+  color: #F1F5F9;
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Visible keyboard focus across all interactive elements */
+:where(button, a, input, select, [tabindex]):focus-visible {
+  outline: 2px solid #FFFFFF;
+  outline-offset: 2px;
+}
+
+/* Standard structural card (12px radius, hairline border, no top stripe) */
+.apex-card {
+  background: linear-gradient(180deg, #151924 0%, #11141C 100%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+  box-shadow: 0 10px 28px -12px rgba(0, 0, 0, 0.72);
+}
+
+/* Hero card (only one per screen uses the team-colored top accent stripe) */
+.apex-hero-card {
+  background: linear-gradient(180deg, #171C28 0%, #11141C 100%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-top: 3px solid var(--team-accent, #E10600);
+  border-radius: 12px;
+  box-shadow: 0 14px 34px -12px rgba(0, 0, 0, 0.8);
+}
+
+.apex-pill-nav {
+  background: #131722;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.apex-checkered-bar {
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.08) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.08) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.08) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.08) 75%);
+  background-size: 12px 12px;
+  background-position: 0 0, 0 6px, 6px -6px, -6px 0;
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+@keyframes floatCar {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-8px);
+  }
+}
+
+.animate-float-car {
+  animation: floatCar 5.5s ease-in-out infinite;
+}
+
+@keyframes dustDrift {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.8);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.65;
+  }
+  80% {
+    opacity: 0.4;
+  }
+  100% {
+    transform: translate3d(38px, -44px, 0) scale(1.2);
+    opacity: 0;
+  }
+}
+
+.animate-dust {
+  animation: dustDrift 6s linear infinite;
+}
+
+@keyframes screenShake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-5px, 3px, 0); }
+  40% { transform: translate3d(5px, -3px, 0); }
+  60% { transform: translate3d(-4px, -2px, 0); }
+  80% { transform: translate3d(4px, 2px, 0); }
+}
+
+.animate-shake {
+  animation: screenShake 0.35s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-float-car,
+  .animate-dust,
+  .animate-shake {
+    animation: none !important;
+  }
+}
