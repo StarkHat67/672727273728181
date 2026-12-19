@@ -58,6 +58,24 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
+.apex-row {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.apex-row:last-child {
+  border-bottom: 0;
+}
+
+.apex-skeleton {
+  background: linear-gradient(90deg, rgba(255,255,255,0.04) 25%, rgba(255,255,255,0.09) 50%, rgba(255,255,255,0.04) 75%);
+  background-size: 200% 100%;
+  animation: apexShimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes apexShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
 .apex-checkered-bar {
   background-image:
     linear-gradient(45deg, rgba(255, 255, 255, 0.08) 25%, transparent 25%),
@@ -137,10 +155,117 @@ body {
   animation: screenShake 0.35s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
 }
 
+@keyframes heroKenBurns {
+  0% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: scale(1.06) translate3d(-0.6%, -0.4%, 0);
+  }
+}
+
+.animate-ken-burns {
+  animation: heroKenBurns 20s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.apex-screen-title {
+  font-family: var(--font-display);
+  font-size: clamp(2.75rem, 4.4vw, 3.5rem);
+  font-weight: 500;
+  line-height: 0.96;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+
+.apex-glass-strip {
+  background: rgba(8, 9, 12, 0.48);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.apex-glass-chip {
+  background: rgba(255, 255, 255, 0.045);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.apex-flat-section {
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.apex-hairline-list > * + * {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+@keyframes apexFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes apexSlideUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes apexScaleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes apexCarIn {
+  from {
+    opacity: 0;
+    transform: translate3d(24px, 0, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.apex-fade-in {
+  animation: apexFadeIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.apex-slide-up {
+  animation: apexSlideUp 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.apex-scale-in {
+  animation: apexScaleIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.apex-car-in {
+  animation: apexCarIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-float-car,
   .animate-dust,
-  .animate-shake {
+  .animate-shake,
+  .animate-ken-burns,
+  .apex-fade-in,
+  .apex-slide-up,
+  .apex-scale-in,
+  .apex-car-in {
     animation: none !important;
   }
 }
+

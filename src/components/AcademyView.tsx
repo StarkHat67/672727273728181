@@ -50,16 +50,16 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
 
         <div className="px-4 py-2.5 rounded-xl bg-white/[0.06] border border-white/15 shrink-0">
           <span className="text-xs text-slate-400 block">Custo por Temporada</span>
-          <span className="font-display text-2xl font-extrabold text-emerald-400 font-mono-num">
+          <span className="font-display text-2xl font-medium text-emerald-400 font-mono-num">
             {formatMoneyK(annualCostK)}
           </span>
         </div>
       </div>
 
       {!eligible ? (
-        <div className="apex-card p-6 sm:p-8 text-center flex flex-col items-center gap-3">
+        <div className="py-10 px-6 border-t border-white/[0.08] text-center flex flex-col items-center gap-3">
           <GraduationCap className="w-10 h-10 text-slate-400" />
-          <h3 className="font-display text-2xl font-bold text-white">
+          <h3 className="font-display text-2xl font-medium text-white">
             Academia Júnior desbloqueada na F2
           </h3>
           <p className="text-sm text-slate-300 max-w-lg leading-relaxed">
@@ -79,27 +79,27 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
       ) : !protege || protege.status === 'encerrado' ? (
         <div className="space-y-4">
           {protege && protege.status === 'encerrado' && (
-            <div className="apex-card p-5 border border-amber-500/35 bg-amber-500/10 flex flex-wrap items-start justify-between gap-4">
+            <div className="py-4 px-5 border-t border-b border-white/[0.12] flex flex-wrap items-start justify-between gap-4">
               <div className="flex items-start gap-3">
-                <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                <ShieldAlert className="w-5 h-5 text-white shrink-0 mt-0.5" />
                 <div>
-                  <h3 className="text-base font-bold text-white">
+                  <h3 className="text-base font-medium text-white">
                     Programa anterior encerrado: {protege.flag} {protege.name}
                   </h3>
-                  <p className="text-sm text-amber-100/90 mt-0.5">
+                  <p className="text-sm font-light text-slate-200 mt-0.5">
                     {protege.lastResult} Você já pode apadrinhar uma nova promessa do Kart.
                   </p>
                 </div>
               </div>
-              <span className="text-xs font-mono-num text-amber-300">
+              <span className="text-xs font-mono-num text-slate-300">
                 {protege.seasonsSponsored} temp. acompanhadas
               </span>
             </div>
           )}
 
-          <div className="apex-card p-6 sm:p-8 text-center flex flex-col items-center gap-3">
+          <div className="py-10 px-6 border-t border-white/[0.08] text-center flex flex-col items-center gap-3">
             <UserPlus className="w-10 h-10" style={{ color: team.primaryColor }} />
-            <h3 className="font-display text-2xl sm:text-3xl font-bold text-white">
+            <h3 className="font-display text-2xl sm:text-3xl font-medium text-white">
               Nenhum Pupilo Ativo no Momento
             </h3>
             <p className="text-sm text-slate-300 max-w-xl leading-relaxed">
@@ -119,12 +119,12 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Profile Card */}
-          <div className="lg:col-span-5 apex-hero-card p-5 sm:p-6 space-y-5">
+          <div className="lg:col-span-5 apex-card p-5 sm:p-6 space-y-5">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <span
-                  className="text-xs font-bold uppercase tracking-wider"
-                  style={{ color: protege.status === 'f1' ? '#FACC15' : team.primaryColor }}
+                  className="text-xs font-medium"
+                  style={{ color: team.primaryColor }}
                 >
                   {protege.status === 'f1' ? 'Graduado na Fórmula 1' : 'Pupilo em Formação'}
                 </span>
@@ -171,7 +171,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
               </div>
               <p className="text-xs text-slate-300 mt-2 flex items-center gap-1.5">
                 {protege.status === 'f1' ? (
-                  <Award className="w-4 h-4 text-amber-400 shrink-0" />
+                  <Award className="w-4 h-4 text-white shrink-0" />
                 ) : (
                   <TrendingUp className="w-4 h-4 shrink-0" style={{ color: team.primaryColor }} />
                 )}
@@ -189,7 +189,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
                 <span className="text-xs text-slate-400 block">Estagnação</span>
                 <span
                   className={`font-mono-num text-xl font-bold ${
-                    protege.stagnantSeasons >= 2 ? 'text-amber-400' : 'text-white'
+                    protege.stagnantSeasons >= 2 ? 'text-white' : 'text-white'
                   }`}
                 >
                   {protege.stagnantSeasons}/3

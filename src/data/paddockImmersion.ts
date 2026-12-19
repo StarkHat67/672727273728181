@@ -1,6 +1,7 @@
 import { CIRCUITS } from './circuits';
 import { getRivalArcSocialQuote } from './livingWorld';
-import { CareerState, RaceWeekendResult, SocialPost, SocialRole } from '../types/game';
+import { CareerState, RaceWeekendResult, SocialPost, SocialRole, Tier } from '../types/game';
+import { getTierFeatures } from '../engine/tierFeatures';
 
 export type PressContextTag =
   | 'vitoria'
@@ -21,6 +22,7 @@ export interface PressOption {
   moral: number;
   popularidade: number;
   relacaoEquipe: number;
+  rivalDelta?: number;
 }
 
 export interface PressQuestion {
@@ -41,6 +43,8 @@ export interface PressContext {
   rivalName: string;
   rivalIntensity: number;
   beatRival?: boolean;
+  rivalControversy?: boolean;
+  isTitleDecision?: boolean;
   hadStrategyIssue: boolean;
   champRank: number;
   gpName: string;
@@ -646,30 +650,126 @@ function fillTemplate(text: string, vars: Record<string, string | number>): stri
   return text.replace(/\{(\w+)\}/g, (_, key: string) => String(vars[key] ?? ''));
 }
 
+function hashStr(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function makeRng(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 function seededPick<T>(arr: T[], seed: number): T {
-  const idx = Math.abs(Math.floor(seed)) % arr.length;
-  return arr[idx];
+  const rng = makeRng(seed);
+  return arr[Math.floor(rng() * arr.length) % arr.length];
+}
+
+// Per-question varied effect profiles so answers do NOT repeat the same static [2,2,7]/[5,5,2]/[-1,10,-7] deltas
+const QUESTION_EFFECT_PROFILES: Record<
+  PressContextTag,
+  Array<{
+    humilde: [number, number, number, number?];
+    confiante: [number, number, number, number?];
+    polemico: [number, number, number, number?];
+  }>
+> = {
+  vitoria: [
+    { humilde: [3, 4, 8], confiante: [7, 6, 1], polemico: [-2, 12, -5, 6] },
+    { humilde: [1, 3, 10], confiante: [5, 8, 3], polemico: [2, 11, -8, 8] },
+    { humilde: [4, 2, 6], confiante: [8, 4, 0], polemico: [-3, 9, -4, 5] },
+  ],
+  podio: [
+    { humilde: [2, 3, 7], confiante: [6, 4, 2], polemico: [-1, 8, -5, 4] },
+    { humilde: [4, 1, 6], confiante: [5, 6, 1], polemico: [-2, 10, -6, 6] },
+    { humilde: [1, 4, 5], confiante: [7, 3, 0], polemico: [0, 7, -4, 5] },
+  ],
+  meio: [
+    { humilde: [2, 1, 6], confiante: [4, 2, 1], polemico: [-3, 6, -5, 4] },
+    { humilde: [3, 0, 5], confiante: [5, 3, 0], polemico: [-2, 8, -7, 5] },
+  ],
+  dnf: [
+    { humilde: [3, 2, 9], confiante: [6, 1, -2], polemico: [-4, 9, -10, 4] },
+    { humilde: [1, 4, 7], confiante: [4, 3, 0], polemico: [-2, 11, -8, 6] },
+    { humilde: [5, 0, 5], confiante: [3, 2, -1], polemico: [-5, 7, -9, 3] },
+  ],
+  rival: [
+    { humilde: [2, 2, 5, -4], confiante: [6, 4, 1, 3], polemico: [-1, 12, -4, 10] },
+    { humilde: [1, 4, 6, -5], confiante: [5, 6, 0, 5], polemico: [2, 10, -6, 12] },
+    { humilde: [3, 1, 4, -3], confiante: [7, 3, 1, 4], polemico: [-2, 9, -5, 9] },
+  ],
+  estrategia: [
+    { humilde: [2, 1, 9], confiante: [5, 3, 1], polemico: [-3, 8, -9] },
+    { humilde: [1, 3, 7], confiante: [4, 4, 2], polemico: [-2, 10, -7] },
+  ],
+  chuva: [
+    { humilde: [3, 3, 6], confiante: [7, 5, 2], polemico: [-1, 9, -4] },
+    { humilde: [2, 4, 7], confiante: [6, 6, 1], polemico: [1, 8, -6] },
+  ],
+  campeonato: [
+    { humilde: [4, 4, 8], confiante: [8, 6, 2], polemico: [-2, 13, -6, 7] },
+    { humilde: [2, 5, 7], confiante: [6, 8, 1], polemico: [0, 12, -7, 8] },
+  ],
+};
+
+export function shouldTriggerPressConference(ctx: {
+  finishPos: number;
+  dnf: boolean;
+  rivalControversy?: boolean;
+  isTitleDecision?: boolean;
+}): boolean {
+  return Boolean(
+    ctx.finishPos === 1 ||
+      ctx.finishPos <= 3 ||
+      ctx.dnf ||
+      ctx.rivalControversy ||
+      ctx.isTitleDecision
+  );
+}
+
+function hydrateQuestionOptions(base: PressQuestion): PressQuestion['options'] {
+  const profiles = QUESTION_EFFECT_PROFILES[base.tag];
+  const prof = profiles[hashStr(base.id) % profiles.length];
+  const apply = (opt: PressOption, vals: [number, number, number, number?]): PressOption => ({
+    ...opt,
+    moral: vals[0],
+    popularidade: vals[1],
+    relacaoEquipe: vals[2],
+    rivalDelta: vals[3],
+  });
+  return [
+    apply(base.options[0], prof.humilde),
+    apply(base.options[1], prof.confiante),
+    apply(base.options[2], prof.polemico),
+  ];
 }
 
 export function pickPressQuestions(ctx: PressContext): PressQuestion[] {
-  const primaryTag: PressContextTag = ctx.dnf
-    ? 'dnf'
-    : ctx.finishPos === 1
-      ? 'vitoria'
-      : ctx.finishPos <= 3
-        ? 'podio'
-        : 'meio';
-
-  const secondaryCandidates: PressContextTag[] = [];
-  if (ctx.wasWet) secondaryCandidates.push('chuva');
-  if (ctx.hadStrategyIssue) secondaryCandidates.push('estrategia');
-  if (ctx.hasRival) secondaryCandidates.push('rival');
-  secondaryCandidates.push('campeonato');
-
-  const chosenTags: PressContextTag[] = [primaryTag];
-  for (const tag of secondaryCandidates) {
-    if (chosenTags.length >= 3) break;
-    if (!chosenTags.includes(tag)) chosenTags.push(tag);
+  let primaryTag: PressContextTag;
+  if (ctx.isTitleDecision) {
+    primaryTag = 'campeonato';
+  } else if (ctx.dnf) {
+    primaryTag = 'dnf';
+  } else if (ctx.finishPos === 1) {
+    primaryTag = 'vitoria';
+  } else if (ctx.rivalControversy && ctx.hasRival) {
+    primaryTag = 'rival';
+  } else if (ctx.finishPos <= 3) {
+    primaryTag = 'podio';
+  } else if (ctx.hasRival && ctx.rivalIntensity >= 70) {
+    primaryTag = 'rival';
+  } else {
+    primaryTag = 'meio';
   }
 
   const vars = {
@@ -681,14 +781,15 @@ export function pickPressQuestions(ctx: PressContext): PressQuestion[] {
     champ: ctx.champRank,
   };
 
-  return chosenTags.map((tag, idx) => {
-    const pool = PRESS_QUESTIONS.filter((q) => q.tag === tag);
-    const base = seededPick(pool, ctx.seed + idx * 31 + ctx.finishPos * 7);
-    return {
+  const pool = PRESS_QUESTIONS.filter((q) => q.tag === primaryTag);
+  const base = seededPick(pool, ctx.seed ^ hashStr(ctx.gpName) ^ (ctx.finishPos * 97));
+  return [
+    {
       ...base,
       question: fillTemplate(base.question, vars),
-    };
-  });
+      options: hydrateQuestionOptions(base),
+    },
+  ];
 }
 
 // ==================== 2. REDE SOCIAL FICTÍCIA (66 templates) ====================
@@ -803,6 +904,7 @@ export function generateRaceSocialPosts(
   result: RaceWeekendResult,
   seed: number
 ): SocialPost[] {
+  const rng = makeRng((seed ^ (state.year * 7919) ^ (result.round * 104729) ^ hashStr(result.circuitId)) >>> 0);
   const team = state.teams.find((t) => t.id === (state.drivers.find((d) => d.id === state.player.id)?.teamId)) ?? state.teams[0];
   const circuit = CIRCUITS.find((c) => c.id === result.circuitId);
   const pop = state.player.stats.popularidade ?? 30;
@@ -828,35 +930,60 @@ export function generateRaceSocialPosts(
         : 'meio';
 
   const bigGain = !result.dnf && result.gridPos - result.finishPos >= 4;
-  // 5–8 posts por corrida
-  const postCount = 5 + (Math.abs(seed + result.round * 11) % 4);
+  // 4–6 punchier posts per race
+  const postCount = 4 + Math.floor(rng() * 3);
 
-  const timeLabels = ['agora', 'há 14min', 'há 32min', 'há 1h', 'há 2h', 'há 3h', 'há 4h', 'há 5h'];
+  const timeLabels = ['agora', 'há 14min', 'há 32min', 'há 1h', 'há 2h', 'há 3h'];
   const baseLikes = Math.max(40, Math.round(80 + pop * 18 + (result.finishPos === 1 ? 650 : result.finishPos <= 3 ? 320 : result.dnf ? 240 : 60)));
 
-  const posts: SocialPost[] = [];
+  // Avoid templates used in the last 25 posts so consecutive races never repeat the same lines
+  const recentTemplateIds = new Set(
+    (state.socialFeed ?? [])
+      .slice(0, 25)
+      .map((p) => p.templateId)
+      .filter((id): id is string => Boolean(id))
+  );
   const usedTemplateIds = new Set<string>();
+  const posts: SocialPost[] = [];
 
-  const pickTemplate = (role: SocialRole, preferCtx: SocialTemplate['context'][], idx: number): SocialTemplate => {
+  const pickTemplate = (role: SocialRole, preferCtx: SocialTemplate['context'][]): SocialTemplate => {
+    const pickFrom = (pool: SocialTemplate[]) => pool[Math.floor(rng() * pool.length)];
     for (const c of preferCtx) {
-      const pool = SOCIAL_POST_TEMPLATES.filter((t) => t.role === role && t.context === c && !usedTemplateIds.has(t.id));
-      if (pool.length > 0) {
-        const chosen = seededPick(pool, seed + idx * 17 + result.round * 23);
+      const fresh = SOCIAL_POST_TEMPLATES.filter(
+        (t) => t.role === role && t.context === c && !usedTemplateIds.has(t.id) && !recentTemplateIds.has(t.id)
+      );
+      if (fresh.length > 0) {
+        const chosen = pickFrom(fresh);
+        usedTemplateIds.add(chosen.id);
+        return chosen;
+      }
+      const anyUnused = SOCIAL_POST_TEMPLATES.filter(
+        (t) => t.role === role && t.context === c && !usedTemplateIds.has(t.id)
+      );
+      if (anyUnused.length > 0) {
+        const chosen = pickFrom(anyUnused);
         usedTemplateIds.add(chosen.id);
         return chosen;
       }
     }
+    const fallbackFresh = SOCIAL_POST_TEMPLATES.filter(
+      (t) => t.role === role && !usedTemplateIds.has(t.id) && !recentTemplateIds.has(t.id)
+    );
     const fallback = SOCIAL_POST_TEMPLATES.filter((t) => t.role === role && !usedTemplateIds.has(t.id));
-    const chosen = seededPick(fallback.length > 0 ? fallback : SOCIAL_POST_TEMPLATES, seed + idx * 29);
+    const chosen = pickFrom(
+      fallbackFresh.length > 0 ? fallbackFresh : fallback.length > 0 ? fallback : SOCIAL_POST_TEMPLATES
+    );
     usedTemplateIds.add(chosen.id);
     return chosen;
   };
 
+  let addedChoice = false;
   const mkPost = (tpl: SocialTemplate, author: { name: string; handle: string; initials: string; color: string }, idx: number): SocialPost => {
-    const variance = 0.65 + (((Math.abs(seed + idx * 53 + result.round * 7) % 100) / 100) * 0.9);
+    const variance = 0.65 + rng() * 0.9;
     const roleMult = tpl.role === 'Equipe' ? 1.35 : tpl.role === 'Rival' ? (tpl.provocative ? 1.6 : 1.1) : tpl.role === 'Jornalista' ? 1.15 : 0.8;
-    return {
+    const post: SocialPost = {
       id: `soc_${state.year}_${result.round}_${idx}_${tpl.id}`,
+      templateId: tpl.id,
       authorName: author.name,
       handle: author.handle,
       initials: author.initials,
@@ -870,19 +997,75 @@ export function generateRaceSocialPosts(
       round: result.round,
       provocative: tpl.provocative,
     };
+
+    // Occasional player agency right inside the Paddock feed (1 choice at most per race)
+    if (!addedChoice && tpl.role === 'Rival' && (tpl.provocative || rng() < 0.45)) {
+      addedChoice = true;
+      post.choice = {
+        prompt: 'Como você responde nas redes?',
+        options: [
+          {
+            id: 'provocar',
+            label: 'Responder e provocar rival',
+            effectSummary: 'Popularidade +3 · Rivalidade +6 · Moral +2',
+            popDelta: 3,
+            rivalDelta: 6,
+            moralDelta: 2,
+          },
+          {
+            id: 'ignorar',
+            label: 'Ignorar e focar na pista',
+            effectSummary: 'Equipe +2 · Rivalidade -2',
+            teamRelDelta: 2,
+            rivalDelta: -2,
+          },
+        ],
+      };
+    } else if (!addedChoice && tpl.role === 'Jornalista' && (result.dnf || result.finishPos <= 3 || rng() < 0.25)) {
+      addedChoice = true;
+      post.choice = {
+        prompt: 'Quer comentar essa manchete?',
+        options: [
+          {
+            id: 'responder',
+            label: 'Responder com confiança',
+            effectSummary: 'Popularidade +2 · Moral +2',
+            popDelta: 2,
+            moralDelta: 2,
+          },
+          {
+            id: 'ignorar',
+            label: 'Deixar passar em silêncio',
+            effectSummary: 'Equipe +1',
+            teamRelDelta: 1,
+          },
+        ],
+      };
+    }
+
+    return post;
   };
 
-  // Guaranteed mix: Equipe, Jornalista, Torcedor, (Rival if exists), plus extra Torcedor/Jornalista
-  const plan: SocialRole[] = ['Equipe', 'Jornalista', 'Torcedor'];
-  if (state.rival) plan.push('Rival');
-  if (bigGain) plan.push('Torcedor');
-  while (plan.length < postCount) {
-    plan.push(plan.length % 2 === 0 ? 'Torcedor' : 'Jornalista');
+  // Vary role composition & shuffle order so feeds feel genuinely alive across races
+  const rolePool: SocialRole[] = ['Torcedor'];
+  if (result.finishPos <= 3 || result.dnf || rng() < 0.72) rolePool.push('Equipe');
+  if (rng() < 0.85 || result.dnf || result.finishPos <= 3) rolePool.push('Jornalista');
+  if (state.rival && (result.beatRival !== undefined || state.rival.intensity >= 45 || rng() < 0.65)) {
+    rolePool.push('Rival');
+  }
+  const extras: SocialRole[] = ['Torcedor', 'Jornalista', 'Torcedor', 'Equipe'];
+  while (rolePool.length < postCount) {
+    rolePool.push(extras[Math.floor(rng() * extras.length)]);
+  }
+  // Fisher-Yates shuffle on roles
+  for (let i = rolePool.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [rolePool[i], rolePool[j]] = [rolePool[j], rolePool[i]];
   }
 
-  plan.slice(0, postCount).forEach((role, idx) => {
+  rolePool.slice(0, postCount).forEach((role, idx) => {
     if (role === 'Equipe') {
-      const tpl = pickTemplate('Equipe', bigGain ? ['ultrapassagem', resCtx, 'geral'] : [resCtx, 'geral'], idx);
+      const tpl = pickTemplate('Equipe', bigGain ? ['ultrapassagem', resCtx, 'geral'] : [resCtx, 'geral']);
       const teamInit = (team?.abbr ?? 'EQ').slice(0, 2).toUpperCase();
       posts.push(
         mkPost(
@@ -900,7 +1083,7 @@ export function generateRaceSocialPosts(
       const intensity = state.rival.intensity;
       const rCtx: SocialTemplate['context'] =
         intensity >= 70 ? 'rival_high' : intensity >= 38 ? 'rival_mid' : 'rival_low';
-      const tpl = pickTemplate('Rival', [rCtx, 'rival_mid', 'rival_low'], idx);
+      const tpl = pickTemplate('Rival', [rCtx, 'rival_mid', 'rival_low']);
       const rTeam = state.teams.find((t) => t.id === state.rival!.teamId);
       const parts = state.rival.name.trim().split(' ');
       const initials = `${parts[0]?.[0] ?? 'R'}${parts[parts.length - 1]?.[0] ?? 'V'}`.toUpperCase();
@@ -923,12 +1106,12 @@ export function generateRaceSocialPosts(
       }
       posts.push(post);
     } else if (role === 'Jornalista') {
-      const tpl = pickTemplate('Jornalista', bigGain && idx >= 4 ? ['ultrapassagem', resCtx, 'geral'] : [resCtx, 'geral'], idx);
-      const acct = seededPick(JOURNALIST_ACCOUNTS, seed + idx * 13 + result.round);
+      const tpl = pickTemplate('Jornalista', bigGain ? ['ultrapassagem', resCtx, 'geral'] : [resCtx, 'geral']);
+      const acct = JOURNALIST_ACCOUNTS[Math.floor(rng() * JOURNALIST_ACCOUNTS.length)];
       posts.push(mkPost(tpl, acct, idx));
     } else {
-      const tpl = pickTemplate('Torcedor', bigGain && idx >= 3 ? ['ultrapassagem', resCtx, 'geral'] : [resCtx, 'geral'], idx);
-      const acct = seededPick(FAN_ACCOUNTS, seed + idx * 19 + result.round * 3);
+      const tpl = pickTemplate('Torcedor', bigGain ? ['ultrapassagem', resCtx, 'geral'] : [resCtx, 'geral']);
+      const acct = FAN_ACCOUNTS[Math.floor(rng() * FAN_ACCOUNTS.length)];
       posts.push(mkPost(tpl, acct, idx));
     }
   });
@@ -1042,11 +1225,63 @@ export function pickEngineerRadioLine(
   situation: RadioSituation,
   teamRelation: number,
   champCtx: { rank: number; round: number; totalRounds: number },
-  rng: () => number
+  rng: () => number,
+  opts?: { tier?: Tier; posDelta?: number }
 ): { tone: RadioTone; line: string } {
   const tone = getRadioToneFromRelation(teamRelation);
-  const pool = ENGINEER_RADIO_LINES.filter((l) => l.situation === situation && l.tone === tone);
+  const tier = opts?.tier ?? 'F1';
+  const feats = getTierFeatures(tier);
+
+  // Strict factual check on start radio: never praise a start that lost positions!
+  if (situation === 'largada' && typeof opts?.posDelta === 'number') {
+    if (opts.posDelta <= -2) {
+      return {
+        tone,
+        line: 'Largada complicada — perdemos posições. Respira fundo e recupera no ritmo.',
+      };
+    }
+    if (opts.posDelta === -1 || opts.posDelta === 0) {
+      const neutralStartLines = [
+        'Manteve posição na saída. Foco na primeira sequência de curvas.',
+        'Largada limpa e sem sustos. Encontre seu ritmo no pelotão.',
+      ];
+      return {
+        tone,
+        line: neutralStartLines[Math.floor(rng() * neutralStartLines.length)],
+      };
+    }
+  }
+
+  let pool = ENGINEER_RADIO_LINES.filter((l) => l.situation === situation && l.tone === tone);
+  // Gate out-of-tier terminology (no DRS below F2, no ERS/bateria below F1, no pit/composto in Kart)
+  const isAllowedForTier = (text: string): boolean => {
+    const low = text.toLowerCase();
+    if (!feats.hasDrs && low.includes('drs')) return false;
+    if (!feats.hasErs && (low.includes('bateria') || low.includes('ers'))) return false;
+    if (!feats.hasPitStop && (low.includes('box') || low.includes('pit') || low.includes('composto'))) return false;
+    return true;
+  };
+  const filtered = pool.filter((l) => isAllowedForTier(l.text));
+  if (filtered.length > 0) {
+    pool = filtered;
+  } else {
+    const anySituationAllowed = ENGINEER_RADIO_LINES.filter(
+      (l) => l.situation === situation && isAllowedForTier(l.text)
+    );
+    if (anySituationAllowed.length > 0) pool = anySituationAllowed;
+  }
+
   const chosen = pool[Math.floor(rng() * pool.length)] ?? pool[0] ?? ENGINEER_RADIO_LINES[0];
+  let line = chosen.text;
+  if (!isAllowedForTier(line)) {
+    if (situation === 'defendendo') {
+      line = 'Pressão atrás. Feche a trajetória interna e seja limpo na freada.';
+    } else if (situation === 'ultima_volta') {
+      line = 'Última volta! Foco total até a bandeira quadriculada!';
+    } else if (situation === 'pneu_degradando') {
+      line = 'Aderência caindo. Evite deslizar demais nas saídas de curva.';
+    }
+  }
 
   let suffix = '';
   if (champCtx.round >= Math.max(2, champCtx.totalRounds - 2)) {
@@ -1059,5 +1294,5 @@ export function pickEngineerRadioLine(
     suffix = ' Líder na pista.';
   }
 
-  return { tone, line: `${chosen.text}${suffix}` };
+  return { tone, line: `${line}${suffix}` };
 }

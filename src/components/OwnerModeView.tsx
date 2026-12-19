@@ -119,7 +119,7 @@ export const OwnerModeView: React.FC<OwnerModeViewProps> = ({
           <div>
             <div className="flex items-center gap-2 mb-1">
               <Briefcase className="w-5 h-5" style={{ color: playerTeam.primaryColor }} />
-              <span className="text-xs uppercase tracking-wider font-semibold" style={{ color: playerTeam.primaryColor }}>
+              <span className="text-xs font-medium" style={{ color: playerTeam.primaryColor }}>
                 Gestão Executiva · F1
               </span>
             </div>
@@ -177,7 +177,7 @@ export const OwnerModeView: React.FC<OwnerModeViewProps> = ({
                         <div className="text-xs text-slate-300 font-mono-num">
                           Carro {ft.carRating} · Caixa US$ {ft.budget.toFixed(0)}M
                         </div>
-                        <div className={`text-xs font-bold mt-0.5 ${isCurrent ? 'text-emerald-400' : canAfford ? 'text-amber-300' : 'text-red-300'}`}>
+                        <div className={`text-xs font-bold mt-0.5 ${isCurrent ? 'text-emerald-400' : canAfford ? 'text-white' : 'text-red-300'}`}>
                           {isCurrent ? 'Assumir equipe atual (Grátis)' : `Comprar: US$ ${costM}M`}
                         </div>
                       </div>
@@ -281,7 +281,7 @@ export const OwnerModeView: React.FC<OwnerModeViewProps> = ({
 
                 {(state.ownerSeasonHistory?.length ?? 0) > 0 && (
                   <div>
-                    <h4 className="text-xs uppercase tracking-wider text-slate-400 font-semibold mb-2">Histórico Financeiro</h4>
+                    <h4 className="text-xs text-slate-400 font-medium mb-2">Histórico Financeiro</h4>
                     <div className="rounded-xl bg-white/[0.02] border border-white/10 divide-y divide-white/[0.08] overflow-x-auto">
                       {state.ownerSeasonHistory!.slice().reverse().map((h) => (
                         <div key={h.year} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs font-mono-num">
@@ -340,7 +340,7 @@ export const OwnerModeView: React.FC<OwnerModeViewProps> = ({
 
                 <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs uppercase tracking-wider font-semibold text-slate-300">
+                    <span className="text-xs font-medium text-slate-300">
                       Mercado de Pilotos (troca atômica — grid sempre íntegro)
                     </span>
                     <div className="flex gap-1.5">
@@ -397,7 +397,7 @@ export const OwnerModeView: React.FC<OwnerModeViewProps> = ({
             {section === 'staff' && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-2.5">
-                  <h4 className="text-xs uppercase tracking-wider text-slate-400 font-semibold">Equipe Técnica (Staff)</h4>
+                  <h4 className="text-xs text-slate-400 font-medium">Equipe Técnica (Staff)</h4>
                   {ownedTeam.staff.map((m, idx) => {
                     const costM = Math.max(4, Math.round((m.rating - 60) * 0.45));
                     const maxed = m.rating >= 96;
@@ -421,7 +421,7 @@ export const OwnerModeView: React.FC<OwnerModeViewProps> = ({
                 </div>
 
                 <div className="space-y-2.5">
-                  <h4 className="text-xs uppercase tracking-wider text-slate-400 font-semibold">Instalações</h4>
+                  <h4 className="text-xs text-slate-400 font-medium">Instalações</h4>
                   {FAC_LABELS.map((f) => {
                     const lvl = ownedTeam.facilities[f.key];
                     const costM = lvl * 12;
@@ -451,7 +451,7 @@ export const OwnerModeView: React.FC<OwnerModeViewProps> = ({
             {section === 'rd' && (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
-                  <h4 className="text-xs uppercase tracking-wider text-slate-300 font-semibold">
+                  <h4 className="text-xs text-slate-300 font-medium">
                     Alocação do Orçamento Anual de P&D (Total: 100%)
                   </h4>
                   {BRANCH_LABELS.map((b) => (
@@ -477,17 +477,17 @@ export const OwnerModeView: React.FC<OwnerModeViewProps> = ({
 
                 <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <h4 className="text-xs uppercase tracking-wider text-slate-300 font-semibold">
+                    <h4 className="text-xs text-slate-300 font-medium">
                       Upgrades Imediatos ({state.resourcePoints} RP)
                     </h4>
                     <button
                       type="button"
                       onClick={() => setRiskyRd((v) => !v)}
                       className={`min-h-[34px] px-2.5 rounded-md text-xs font-bold cursor-pointer ${
-                        riskyRd ? 'bg-amber-500 text-black' : 'bg-white/10 text-slate-200'
+                        riskyRd ? 'bg-[var(--team-accent)] text-black' : 'bg-white/10 text-slate-200'
                       }`}
                     >
-                      {riskyRd ? 'Arriscado (+3)' : 'Seguro (+2)'}
+                      {riskyRd ? 'Arriscado (+3 · 60%)' : 'Seguro (+2 · 95%)'}
                     </button>
                   </div>
                   <div className="space-y-2">

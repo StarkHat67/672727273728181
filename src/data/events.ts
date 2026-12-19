@@ -10,7 +10,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     options: [
       { id: 'a', label: 'Defender o trabalho da fábrica e dos mecânicos', riskTag: 'Seguro', rewardHint: '+Relação Equipe, +Moral', effects: { stats: { relacaoEquipe: 6, confiancaEngenheiro: 4, moral: 3 }, setFlag: 'defended_factory' }, outcomeText: 'A garagem aplaude sua lealdade nos bastidores.' },
       { id: 'b', label: 'Cobrar publicamente atualizações mais rápidas', riskTag: 'Médio Risco', rewardHint: '+Fama, -Relação Equipe', effects: { stats: { fama: 6, relacaoEquipe: -7, reputacao: 3 }, setFlag: 'public_critic' }, outcomeText: 'As manchetes fervem e a diretoria sente a pressão.' },
-      { id: 'c', label: 'Desviar com humor e elogiar a torcida', riskTag: 'Carisma', rewardHint: '+Fãs, +Fama', effects: { stats: { fama: 4, fas: 8000, moral: 4 } }, outcomeText: 'O vídeo da sua resposta viraliza nas redes sociais.' },
+      { id: 'c', label: 'Desviar com humor e elogiar a torcida', riskTag: 'Carisma', rewardHint: '+Popularidade, +Fama', effects: { stats: { fama: 4, moral: 4 } }, outcomeText: 'O vídeo da sua resposta viraliza nas redes sociais.' },
     ],
   },
   {
@@ -19,8 +19,8 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Convite para Documentário de Bastidores',
     description: 'Uma grande plataforma de streaming quer acompanhar sua rotina privada durante os próximos três GPs.',
     options: [
-      { id: 'a', label: 'Aceitar acesso total às reuniões e treinos', riskTag: 'Alto Risco', rewardHint: '++Fama, +Fãs, -Foco', effects: { stats: { fama: 10, fas: 22000, foco: -6, relacaoEquipe: -3 }, balance: 150, setFlag: 'doc_star' }, outcomeText: 'Você vira o rosto da temporada, mas câmeras no briefing incomodam.' },
-      { id: 'b', label: 'Aceitar apenas entrevistas controladas fora da garagem', riskTag: 'Equilibrado', rewardHint: '+Fama, +Fãs', effects: { stats: { fama: 5, fas: 9000 }, balance: 60 }, outcomeText: 'Exposição na medida certa sem distrair os engenheiros.' },
+      { id: 'a', label: 'Aceitar acesso total às reuniões e treinos', riskTag: 'Alto Risco', rewardHint: '++Fama, +Popularidade, -Foco', effects: { stats: { fama: 10, foco: -6, relacaoEquipe: -3 }, balance: 150, setFlag: 'doc_star' }, outcomeText: 'Você vira o rosto da temporada, mas câmeras no briefing incomodam.' },
+      { id: 'b', label: 'Aceitar apenas entrevistas controladas fora da garagem', riskTag: 'Equilibrado', rewardHint: '+Fama, +Popularidade', effects: { stats: { fama: 5 }, balance: 60 }, outcomeText: 'Exposição na medida certa sem distrair os engenheiros.' },
       { id: 'c', label: 'Recusar para manter 100% de foco na pista', riskTag: 'Foco Total', rewardHint: '+Foco, +Confiança Eng.', effects: { stats: { foco: 7, confiancaEngenheiro: 5, fama: -2 } }, outcomeText: 'Seu engenheiro agradece a privacidade na sala de telemetria.' },
     ],
   },
@@ -30,7 +30,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Polêmica nas Redes Sociais',
     description: 'Um corte fora de contexto de um podcast antigo seu voltou a circular com críticas de torcedores rivais.',
     options: [
-      { id: 'a', label: 'Publicar vídeo sincero explicando o contexto', riskTag: 'Seguro', rewardHint: '+Reputação, +Fãs', effects: { stats: { reputacao: 4, fas: 6000, foco: -2 } }, outcomeText: 'A transparência acalma o paddock rapidamente.' },
+      { id: 'a', label: 'Publicar vídeo sincero explicando o contexto', riskTag: 'Seguro', rewardHint: '+Reputação, +Popularidade', effects: { stats: { reputacao: 4, foco: -2 } }, outcomeText: 'A transparência acalma o paddock rapidamente.' },
       { id: 'b', label: 'Ignorar completamente e responder na pista', riskTag: 'Frio', rewardHint: '+Foco, +Moral', effects: { stats: { foco: 5, moral: 3 } }, outcomeText: 'Em dois dias, o assunto desaparece diante dos treinos.' },
       { id: 'c', label: 'Rebater com ironia afiada', riskTag: 'Alto Risco', rewardHint: '++Fama, +Rivalidade', effects: { stats: { fama: 8, reputacao: -3 }, rivalDelta: 12, unlockTrait: 'Queridinho da Mídia' }, outcomeText: 'Metade do público adora sua autenticidade, a outra metade ferve.' },
     ],
@@ -41,8 +41,8 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Cartas de Jovens Fãs',
     description: 'Um projeto social enviou dezenas de cartas de crianças que sonham em correr de kart.',
     options: [
-      { id: 'a', label: 'Doar um capacete autografado e gravar vídeo', riskTag: 'Generoso', rewardHint: '++Fãs, +Moral', effects: { stats: { fas: 14000, moral: 7, fama: 4 }, balance: -20 }, outcomeText: 'As imagens emocionam o país e fortalecem sua imagem.' },
-      { id: 'b', label: 'Visitar um kartódromo local antes da corrida', riskTag: 'Cansaço', rewardHint: '+++Fãs, -Forma Física', effects: { stats: { fas: 24000, fama: 6, formaFisica: -4 }, setFlag: 'grassroots_hero' }, outcomeText: 'Você passa a tarde ensinando traçado para garotos extasiados.' },
+      { id: 'a', label: 'Doar um capacete autografado e gravar vídeo', riskTag: 'Generoso', rewardHint: '+Popularidade, +Moral', effects: { stats: { moral: 7, fama: 4 }, balance: -20 }, outcomeText: 'As imagens emocionam o país e fortalecem sua imagem.' },
+      { id: 'b', label: 'Visitar um kartódromo local antes da corrida', riskTag: 'Cansaço', rewardHint: '++Popularidade, -Forma Física', effects: { stats: { fama: 6, formaFisica: -4 }, setFlag: 'grassroots_hero' }, outcomeText: 'Você passa a tarde ensinando traçado para garotos extasiados.' },
     ],
   },
   {
@@ -51,7 +51,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Comparação com Lendas do Passado',
     description: 'Um ex-campeão mundial afirmou na TV que seu estilo lembra os grandes nomes da era clássica.',
     options: [
-      { id: 'a', label: 'Agradecer com humildade e citar seus ídolos', riskTag: 'Seguro', rewardHint: '+Reputação, +Fama', effects: { stats: { reputacao: 6, fama: 4, fas: 8000 } }, outcomeText: 'O gesto elegante conquista respeito unânime no paddock.' },
+      { id: 'a', label: 'Agradecer com humildade e citar seus ídolos', riskTag: 'Seguro', rewardHint: '+Reputação, +Fama', effects: { stats: { reputacao: 6, fama: 4 } }, outcomeText: 'O gesto elegante conquista respeito unânime no paddock.' },
       { id: 'b', label: 'Dizer que quer escrever sua própria história', riskTag: 'Ousado', rewardHint: '+Moral, +Fama', effects: { stats: { moral: 6, fama: 6, reputacao: 2 } }, outcomeText: 'Frase estampada nas capas de revistas especializadas.' },
     ],
   },
@@ -71,7 +71,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Capa de Revista Internacional',
     description: 'Uma revista de negócios e esportes oferece a capa da edição de gala antes do fim de semana.',
     options: [
-      { id: 'a', label: 'Fazer o ensaio fotográfico completo', riskTag: 'Mídia', rewardHint: '++Fama, +Dinheiro, -Forma', effects: { stats: { fama: 9, fas: 15000, formaFisica: -3 }, balance: 90 }, outcomeText: 'Você brilha na capa global e atrai novos patrocinadores.' },
+      { id: 'a', label: 'Fazer o ensaio fotográfico completo', riskTag: 'Mídia', rewardHint: '++Fama, +Dinheiro, -Forma', effects: { stats: { fama: 9, formaFisica: -3 }, balance: 90 }, outcomeText: 'Você brilha na capa global e atrai novos patrocinadores.' },
       { id: 'b', label: 'Pedir para agendar apenas após a temporada', riskTag: 'Foco', rewardHint: '+Foco, +Reputação', effects: { stats: { foco: 5, reputacao: 3 } }, outcomeText: 'A revista adia, mas seu chefe elogia sua prioridade.' },
     ],
   },
@@ -81,8 +81,8 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Análise Técnica em Transmissão',
     description: 'Você é convidado para explicar em vídeo como faz o controle de tração e uso de zebras.',
     options: [
-      { id: 'a', label: 'Entrar em detalhes técnicos de telemetria', riskTag: 'Técnico', rewardHint: '+Reputação, +Confiança Eng.', effects: { stats: { reputacao: 5, confiancaEngenheiro: 4, fas: 7000 }, xp: 45 }, outcomeText: 'Fãs hardcore e engenheiros elogiam seu conhecimento.' },
-      { id: 'b', label: 'Manter a explicação simples e carismática', riskTag: 'Popular', rewardHint: '+Fãs, +Fama', effects: { stats: { fama: 5, fas: 12000 } }, outcomeText: 'O público casual se conecta imediatamente com você.' },
+      { id: 'a', label: 'Entrar em detalhes técnicos de telemetria', riskTag: 'Técnico', rewardHint: '+Reputação, +Confiança Eng.', effects: { stats: { reputacao: 5, confiancaEngenheiro: 4 }, xp: 20 }, outcomeText: 'Fãs hardcore e engenheiros elogiam seu conhecimento.' },
+      { id: 'b', label: 'Manter a explicação simples e carismática', riskTag: 'Popular', rewardHint: '+Popularidade, +Fama', effects: { stats: { fama: 5 } }, outcomeText: 'O público casual se conecta imediatamente com você.' },
     ],
   },
   {
@@ -111,7 +111,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Entrevista em Casa',
     description: 'A imprensa do seu país organiza uma mesa redonda especial sobre sua ascensão.',
     options: [
-      { id: 'a', label: 'Compartilhar histórias difíceis do começo no kart', riskTag: 'Emocional', rewardHint: '++Fãs, +Moral', effects: { stats: { fas: 20000, moral: 6, fama: 5 } }, outcomeText: 'A audiência bate recorde e seu nome domina os assuntos.' },
+      { id: 'a', label: 'Compartilhar histórias difíceis do começo no kart', riskTag: 'Emocional', rewardHint: '+Popularidade, +Moral', effects: { stats: { moral: 6, fama: 5 } }, outcomeText: 'A audiência bate recorde e seu nome domina os assuntos.' },
       { id: 'b', label: 'Focar apenas nas metas esportivas deste ano', riskTag: 'Profissional', rewardHint: '+Foco, +Reputação', effects: { stats: { foco: 5, reputacao: 4 } }, outcomeText: 'Imagem de competidor implacável reforçada.' },
     ],
   },
@@ -154,7 +154,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     description: 'Seu companheiro de equipe convida você para um kart indoor descontraído e jantar antes da corrida.',
     options: [
       { id: 'a', label: 'Ir e construir amizade verdadeira', riskTag: 'Leve', rewardHint: '+Moral, +Relação Equipe', effects: { stats: { moral: 7, relacaoEquipe: 7, formaFisica: -1 } }, outcomeText: 'Vocês dão risada por horas e o ambiente na garagem fica leve.' },
-      { id: 'b', label: 'Recusar educadamente para estudar dados no hotel', riskTag: 'Focado', rewardHint: '+Foco, +XP', effects: { stats: { foco: 6 }, xp: 40 }, outcomeText: 'Noite produtiva analisando degradação de pneus.' },
+      { id: 'b', label: 'Recusar educadamente para estudar dados no hotel', riskTag: 'Focado', rewardHint: '+Foco, +XP', effects: { stats: { foco: 6 }, xp: 20 }, outcomeText: 'Noite produtiva analisando degradação de pneus.' },
     ],
   },
   {
@@ -183,7 +183,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Aposta de Volta Rápida',
     description: 'No simulador da sede, vocês apostam quem bate o tempo de referência em pista molhada.',
     options: [
-      { id: 'a', label: 'Aceitar o desafio e treinar 3 horas extras', riskTag: 'Esforço', rewardHint: '+XP, +Moral, -Forma', effects: { stats: { moral: 5, formaFisica: -3 }, xp: 75 }, outcomeText: 'Seu tempo no molhado impressiona o chefe de engenharia.' },
+      { id: 'a', label: 'Aceitar o desafio e treinar 3 horas extras', riskTag: 'Esforço', rewardHint: '+XP, +Moral, -Forma', effects: { stats: { moral: 5, formaFisica: -3 }, xp: 34 }, outcomeText: 'Seu tempo no molhado impressiona o chefe de engenharia.' },
       { id: 'b', label: 'Fazer apenas duas voltas de reconhecimento', riskTag: 'Conservador', rewardHint: '+Forma Física', effects: { stats: { formaFisica: 4, foco: 2 } }, outcomeText: 'Você poupa energia para o fim de semana real.' },
     ],
   },
@@ -214,7 +214,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     description: 'Uma marca de bebidas quer apenas um dos dois pilotos da equipe como embaixador.',
     options: [
       { id: 'a', label: 'Apresentar proposta agressiva com sua base de fãs', riskTag: 'Negócios', rewardHint: '+Dinheiro, +Fama, -Relação', effects: { balance: 180, stats: { fama: 5, relacaoEquipe: -4 } }, outcomeText: 'Você leva o contrato milionário para casa.' },
-      { id: 'b', label: 'Propor campanha dupla dividindo o cachê', riskTag: 'Harmonia', rewardHint: '+Dinheiro moderado, +Relação', effects: { balance: 95, stats: { relacaoEquipe: 6, fas: 6000 } }, outcomeText: 'A marca adora a química da dupla e aprova a campanha.' },
+      { id: 'b', label: 'Propor campanha dupla dividindo o cachê', riskTag: 'Harmonia', rewardHint: '+Dinheiro moderado, +Relação', effects: { balance: 95, stats: { relacaoEquipe: 6 } }, outcomeText: 'A marca adora a química da dupla e aprova a campanha.' },
     ],
   },
   {
@@ -223,7 +223,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Conselho de Veterano',
     description: 'Antes de uma etapa difícil, seu companheiro aponta uma armadilha escondida na zebra da curva 7.',
     options: [
-      { id: 'a', label: 'Agradecer e ajustar o traçado imediatamente', riskTag: 'Humilde', rewardHint: '+XP, +Relação', effects: { xp: 55, stats: { relacaoEquipe: 5, confiancaEngenheiro: 3 } }, outcomeText: 'Você evita danos no assoalho durante os treinos.' },
+      { id: 'a', label: 'Agradecer e ajustar o traçado imediatamente', riskTag: 'Humilde', rewardHint: '+XP, +Relação', effects: { xp: 25, stats: { relacaoEquipe: 5, confiancaEngenheiro: 3 } }, outcomeText: 'Você evita danos no assoalho durante os treinos.' },
       { id: 'b', label: 'Confiar apenas no seu próprio instinto', riskTag: 'Orgulho', rewardHint: '+Moral', effects: { stats: { moral: 3, foco: 2 } }, outcomeText: 'Você prefere sentir o limite por conta própria.' },
     ],
   },
@@ -238,7 +238,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     minAge: 16,
     options: [
       { id: 'a', label: 'Prometer entrega total e pedir voto de confiança', riskTag: 'Compromisso', rewardHint: '+Relação, Pressão', effects: { stats: { relacaoEquipe: 5, foco: 6 }, setFlag: 'board_ultimatum' }, outcomeText: 'Você assume a responsabilidade diante da diretoria.' },
-      { id: 'b', label: 'Cobrar investimento imediato em desenvolvimento do carro', riskTag: 'Risco Alto', rewardHint: '+Pontos P&D, -Relação', effects: { resourcePoints: 180, stats: { relacaoEquipe: -8, reputacao: 4 } }, outcomeText: 'A diretoria libera verba extra, mas exige retorno na pista.' },
+      { id: 'b', label: 'Cobrar investimento imediato em desenvolvimento do carro', riskTag: 'Risco Alto', rewardHint: '+Pontos P&D, -Relação', effects: { resourcePoints: 54, stats: { relacaoEquipe: -8, reputacao: 4 } }, outcomeText: 'A diretoria libera verba extra, mas exige retorno na pista.' },
     ],
   },
   {
@@ -250,7 +250,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     minAge: 16,
     options: [
       { id: 'a', label: 'Apoiar o Engenheiro (ritmo consistente e menos desgaste)', riskTag: 'Técnico', rewardHint: '+Confiança Eng., +Pneus', effects: { stats: { confiancaEngenheiro: 8 }, nextRaceBonus: 0.08 }, outcomeText: 'Seu engenheiro ganha autonomia total no acerto.' },
-      { id: 'b', label: 'Apoiar o Estrategista (velocidade máxima nas retas)', riskTag: 'Ofensivo', rewardHint: '+Ultrapassagem, -Confiança Eng.', effects: { stats: { confiancaEngenheiro: -4, foco: 4 }, xp: 40 }, outcomeText: 'O carro fica arisco nas curvas, mas um foguete nas retas.' },
+      { id: 'b', label: 'Apoiar o Estrategista (velocidade máxima nas retas)', riskTag: 'Ofensivo', rewardHint: '+Ultrapassagem, -Confiança Eng.', effects: { stats: { confiancaEngenheiro: -4, foco: 4 }, xp: 20 }, outcomeText: 'O carro fica arisco nas curvas, mas um foguete nas retas.' },
     ],
   },
   {
@@ -274,7 +274,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     minAge: 16,
     options: [
       { id: 'a', label: 'Manter seu engenheiro atual por confiança', riskTag: 'Lealdade', rewardHint: '++Confiança Eng., +Moral', effects: { stats: { confiancaEngenheiro: 12, moral: 5 } }, outcomeText: 'A dupla comemora e ajusta cada detalhe em sintonia.' },
-      { id: 'b', label: 'Aceitar o engenheiro veterano para buscar décimos extras', riskTag: 'Frio', rewardHint: '+Pontos P&D, Reset Confiança', effects: { resourcePoints: 150, stats: { confiancaEngenheiro: -10, foco: 6 } }, outcomeText: 'O novo engenheiro traz métodos modernos, mas exige adaptação.' },
+      { id: 'b', label: 'Aceitar o engenheiro veterano para buscar décimos extras', riskTag: 'Frio', rewardHint: '+Pontos P&D, Reset Confiança', effects: { resourcePoints: 45, stats: { confiancaEngenheiro: -10, foco: 6 } }, outcomeText: 'O novo engenheiro traz métodos modernos, mas exige adaptação.' },
     ],
   },
   {
@@ -285,7 +285,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     minTier: 'F2',
     minAge: 17,
     options: [
-      { id: 'a', label: 'Pressionar por mais P&D aerodinâmico', riskTag: 'Visão', rewardHint: '+Pontos P&D', effects: { resourcePoints: 200, stats: { relacaoEquipe: -3 } }, outcomeText: 'A fábrica realoca horas de túnel de vento para o seu pacote.' },
+      { id: 'a', label: 'Pressionar por mais P&D aerodinâmico', riskTag: 'Visão', rewardHint: '+Pontos P&D', effects: { resourcePoints: 60, stats: { relacaoEquipe: -3 } }, outcomeText: 'A fábrica realoca horas de túnel de vento para o seu pacote.' },
       { id: 'b', label: 'Aceitar o foco em confiabilidade para não abandonar', riskTag: 'Prudente', rewardHint: '+Relação Equipe, +Moral', effects: { stats: { relacaoEquipe: 6, moral: 4 } }, outcomeText: 'Menos quebras significam pontos garantidos aos domingos.' },
     ],
   },
@@ -309,7 +309,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     minTier: 'F2',
     minAge: 17,
     options: [
-      { id: 'a', label: 'Assumir papel ativo nos testes de simulador', riskTag: 'Liderança', rewardHint: '+XP, +Pontos P&D, -Forma', effects: { xp: 80, resourcePoints: 160, stats: { formaFisica: -4, confiancaEngenheiro: 7 } }, outcomeText: 'Os engenheiros passam a ver você como líder técnico.' },
+      { id: 'a', label: 'Assumir papel ativo nos testes de simulador', riskTag: 'Liderança', rewardHint: '+XP, +Pontos P&D, -Forma', effects: { xp: 36, resourcePoints: 48, stats: { formaFisica: -4, confiancaEngenheiro: 7 } }, outcomeText: 'Os engenheiros passam a ver você como líder técnico.' },
       { id: 'b', label: 'Deixar a gerência resolver e focar na pilotagem', riskTag: 'Seguro', rewardHint: '+Foco, +Forma Física', effects: { stats: { foco: 5, formaFisica: 4 } }, outcomeText: 'Você preserva sua energia física para as corridas.' },
     ],
   },
@@ -321,7 +321,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     minTier: 'F3',
     minAge: 16,
     options: [
-      { id: 'a', label: 'Fazer apresentação brilhante sobre metas e ambição', riskTag: 'Carisma', rewardHint: '+Relação Equipe, +Pontos P&D', effects: { stats: { relacaoEquipe: 7, fama: 4 }, resourcePoints: 140 }, outcomeText: 'Os investidores aprovam verba extra imediata.' },
+      { id: 'a', label: 'Fazer apresentação brilhante sobre metas e ambição', riskTag: 'Carisma', rewardHint: '+Relação Equipe, +Pontos P&D', effects: { stats: { relacaoEquipe: 7, fama: 4 }, resourcePoints: 42 }, outcomeText: 'Os investidores aprovam verba extra imediata.' },
       { id: 'b', label: 'Ser breve e voltar para o debriefing técnico', riskTag: 'Direto', rewardHint: '+Confiança Eng., +Foco', effects: { stats: { confiancaEngenheiro: 6, foco: 4 } }, outcomeText: 'Menos tapete vermelho, mais telemetria.' },
     ],
   },
@@ -344,7 +344,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     description: 'Um chefe de equipe da F1 observa seus treinos e oferece suporte de academia em troca de exclusividade.',
     maxTier: 'F2',
     options: [
-      { id: 'a', label: 'Assinar com a academia de jovens pilotos', riskTag: 'Apoio', rewardHint: '+Reputação, +Dinheiro, +XP', effects: { stats: { reputacao: 10, moral: 6 }, balance: 120, xp: 100, setFlag: 'f1_academy_member' }, outcomeText: 'Você ganha acesso a simuladores de F1 e visibilidade direta.' },
+      { id: 'a', label: 'Assinar com a academia de jovens pilotos', riskTag: 'Apoio', rewardHint: '+Reputação, +Dinheiro, +XP', effects: { stats: { reputacao: 10, moral: 6 }, balance: 120, xp: 40, setFlag: 'f1_academy_member' }, outcomeText: 'Você ganha acesso a simuladores de F1 e visibilidade direta.' },
       { id: 'b', label: 'Seguir carreira independente sem amarras', riskTag: 'Livre', rewardHint: '+Liberdade contratual, +Foco', effects: { stats: { foco: 6, reputacao: 4 } }, outcomeText: 'Você mantém todas as portas abertas no futuro.' },
     ],
   },
@@ -380,7 +380,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Marca de Capacete Personalizada',
     description: 'Uma empresa de tecnologia quer estampar a viseira do seu capacete por toda a temporada.',
     options: [
-      { id: 'a', label: 'Fechar parceria mantendo seu design clássico', riskTag: 'Equilibrado', rewardHint: '+Dinheiro, +Fama', effects: { balance: 160, stats: { fama: 4, fas: 5000 } }, outcomeText: 'Seu capacete continua icônico e bem pago.' },
+      { id: 'a', label: 'Fechar parceria mantendo seu design clássico', riskTag: 'Equilibrado', rewardHint: '+Dinheiro, +Fama', effects: { balance: 160, stats: { fama: 4 } }, outcomeText: 'Seu capacete continua icônico e bem pago.' },
       { id: 'b', label: 'Permitir pintura especial da marca em 3 GPs', riskTag: 'Comercial', rewardHint: '++Dinheiro, +Fama', effects: { balance: 260, stats: { fama: 7 } }, outcomeText: 'As edições limitadas do capacete esgotam nas lojas.' },
     ],
   },
@@ -392,8 +392,8 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     minTier: 'F2',
     minAge: 18,
     options: [
-      { id: 'a', label: 'Aceitar o acordo milionário', riskTag: 'Polêmico', rewardHint: '+++Dinheiro, -Reputação, -Fãs', effects: { balance: 450, stats: { reputacao: -7, fas: -8000, fama: 4 }, setFlag: 'crypto_deal' }, outcomeText: 'Sua conta bancária dispara, mas parte da imprensa critica.' },
-      { id: 'b', label: 'Recusar por ética e reputação', riskTag: 'Íntegro', rewardHint: '+Reputação, +Fãs', effects: { stats: { reputacao: 8, fas: 10000, moral: 5 } }, outcomeText: 'Marcas tradicionais elogiam seu critério e seriedade.' },
+      { id: 'a', label: 'Aceitar o acordo milionário', riskTag: 'Polêmico', rewardHint: '+++Dinheiro, -Reputação, -Popularidade', effects: { balance: 450, stats: { reputacao: -7, fama: 4 }, setFlag: 'crypto_deal' }, outcomeText: 'Sua conta bancária dispara, mas parte da imprensa critica.' },
+      { id: 'b', label: 'Recusar por ética e reputação', riskTag: 'Íntegro', rewardHint: '+Reputação, +Popularidade', effects: { stats: { reputacao: 8, moral: 5 } }, outcomeText: 'Marcas tradicionais elogiam seu critério e seriedade.' },
     ],
   },
   {
@@ -402,8 +402,8 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Linha Própria de Bonés e Merchandising',
     description: 'Seu empresário propõe lançar sua própria marca de bonés e camisetas antes da etapa principal.',
     options: [
-      { id: 'a', label: 'Investir do próprio bolso na coleção premium', riskTag: 'Empreendedor', rewardHint: '-Saldo agora, ++Fama e Fãs', effects: { balance: -120, stats: { fama: 9, fas: 25000 }, unlockTrait: 'Piloto de Ouro' }, outcomeText: 'As arquibancadas ficam tomadas pela sua cor!' },
-      { id: 'b', label: 'Licenciar com baixo risco via equipe', riskTag: 'Seguro', rewardHint: '+Dinheiro pequeno, +Fãs', effects: { balance: 75, stats: { fas: 8000 } }, outcomeText: 'Lucro garantido sem esforço logístico.' },
+      { id: 'a', label: 'Investir do próprio bolso na coleção premium', riskTag: 'Empreendedor', rewardHint: '-Saldo agora, ++Popularidade', effects: { balance: -120, stats: { fama: 9 }, unlockTrait: 'Piloto de Ouro' }, outcomeText: 'As arquibancadas ficam tomadas pela sua cor!' },
+      { id: 'b', label: 'Licenciar com baixo risco via equipe', riskTag: 'Seguro', rewardHint: '+Dinheiro pequeno, +Popularidade', effects: { balance: 75, stats: {  } }, outcomeText: 'Lucro garantido sem esforço logístico.' },
     ],
   },
   {
@@ -423,7 +423,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     description: 'Você superou a meta do trimestre e pode escolher como aplicar o bônus contratual.',
     options: [
       { id: 'a', label: 'Dividir metade do bônus com seus mecânicos', riskTag: 'Líder', rewardHint: '++Relação Equipe, +Moral', effects: { balance: 80, stats: { relacaoEquipe: 12, confiancaEngenheiro: 7, moral: 6 } }, outcomeText: 'A garagem inteira trabalha com um sorriso no rosto.' },
-      { id: 'b', label: 'Guardar 100% e investir em preparação física privada', riskTag: 'Pessoal', rewardHint: '+Dinheiro, +Forma Física', effects: { balance: 180, stats: { formaFisica: 8 }, xp: 40 }, outcomeText: 'Você contrata um fisioterapeuta exclusivo.' },
+      { id: 'b', label: 'Guardar 100% e investir em preparação física privada', riskTag: 'Pessoal', rewardHint: '+Dinheiro, +Forma Física', effects: { balance: 180, stats: { formaFisica: 8 }, xp: 20 }, outcomeText: 'Você contrata um fisioterapeuta exclusivo.' },
     ],
   },
   {
@@ -432,8 +432,8 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Comercial de TV Global',
     description: 'Uma montadora mundial quer gravar um comercial com você pilotando um supercarro.',
     options: [
-      { id: 'a', label: 'Gravar o comercial nas férias de meio de ano', riskTag: 'Fama', rewardHint: '++Dinheiro, ++Fama', effects: { balance: 320, stats: { fama: 10, fas: 18000, formaFisica: -3 } }, outcomeText: 'O anúncio passa no intervalo das corridas no mundo todo.' },
-      { id: 'b', label: 'Negociar participação rápida sem pilotagem arriscada', riskTag: 'Seguro', rewardHint: '+Dinheiro, +Fama', effects: { balance: 140, stats: { fama: 5, fas: 7000 } }, outcomeText: 'Gravação rápida em estúdio em apenas uma manhã.' },
+      { id: 'a', label: 'Gravar o comercial nas férias de meio de ano', riskTag: 'Fama', rewardHint: '++Dinheiro, ++Fama', effects: { balance: 320, stats: { fama: 10, formaFisica: -3 } }, outcomeText: 'O anúncio passa no intervalo das corridas no mundo todo.' },
+      { id: 'b', label: 'Negociar participação rápida sem pilotagem arriscada', riskTag: 'Seguro', rewardHint: '+Dinheiro, +Fama', effects: { balance: 140, stats: { fama: 5 } }, outcomeText: 'Gravação rápida em estúdio em apenas uma manhã.' },
     ],
   },
   {
@@ -452,8 +452,8 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Leilão Beneficente do Paddock',
     description: 'Um evento de caridade leiloa macacões usados pelos pilotos da temporada.',
     options: [
-      { id: 'a', label: 'Doar seu macacão da melhor corrida do ano', riskTag: 'Nobre', rewardHint: '+Fãs, +Reputação', effects: { stats: { fas: 15000, reputacao: 6, moral: 5 } }, outcomeText: 'O item atinge um valor recorde e ganha elogios gerais.' },
-      { id: 'b', label: 'Doar réplica autografada e fazer doação discreta', riskTag: 'Discreto', rewardHint: '+Reputação, -Saldo', effects: { balance: -40, stats: { reputacao: 4, fas: 6000 } }, outcomeText: 'Gesto simples e respeitado nos bastidores.' },
+      { id: 'a', label: 'Doar seu macacão da melhor corrida do ano', riskTag: 'Nobre', rewardHint: '+Popularidade, +Reputação', effects: { stats: { reputacao: 6, moral: 5 } }, outcomeText: 'O item atinge um valor recorde e ganha elogios gerais.' },
+      { id: 'b', label: 'Doar réplica autografada e fazer doação discreta', riskTag: 'Discreto', rewardHint: '+Reputação, -Saldo', effects: { balance: -40, stats: { reputacao: 4 } }, outcomeText: 'Gesto simples e respeitado nos bastidores.' },
     ],
   },
   {
@@ -462,7 +462,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Investimento em Academia de Kart',
     description: 'Surgiu a oportunidade de comprar parte de uma equipe de base para revelar novos talentos.',
     options: [
-      { id: 'a', label: 'Investir no projeto de formação', riskTag: 'Legado', rewardHint: '-Saldo, ++Reputação, +Fãs', effects: { balance: -200, stats: { reputacao: 10, fas: 18000, moral: 7 }, setFlag: 'kart_academy_investor' }, outcomeText: 'Seu nome agora ajuda jovens pilotos a dar as primeiras voltas.' },
+      { id: 'a', label: 'Investir no projeto de formação', riskTag: 'Legado', rewardHint: '-Saldo, ++Reputação, +Popularidade', effects: { balance: -200, stats: { reputacao: 10, moral: 7 }, setFlag: 'kart_academy_investor' }, outcomeText: 'Seu nome agora ajuda jovens pilotos a dar as primeiras voltas.' },
       { id: 'b', label: 'Focar apenas na sua própria carreira por enquanto', riskTag: 'Prático', rewardHint: '+Foco', effects: { stats: { foco: 5 } }, outcomeText: 'Você guarda recursos para o futuro.' },
     ],
   },
@@ -475,7 +475,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     description: 'Viagens seguidas e fusos horários estão cobrando o preço. Você sente cansaço mental acumulado.',
     options: [
       { id: 'a', label: 'Tirar 4 dias offline na natureza com a família', riskTag: 'Recuperação', rewardHint: '++Moral, ++Forma, ++Foco', effects: { stats: { moral: 12, formaFisica: 10, foco: 8, fama: -2 } }, outcomeText: 'Você volta ao paddock renovado e com a mente leve.' },
-      { id: 'b', label: 'Ignorar e dobrar horas no simulador', riskTag: 'Perigoso', rewardHint: '+XP, --Forma Física, -Moral', effects: { xp: 90, stats: { formaFisica: -12, moral: -8, foco: -5 } }, outcomeText: 'Você ganha ritmo técnico, mas seu corpo acende alerta amarelo.' },
+      { id: 'b', label: 'Ignorar e dobrar horas no simulador', riskTag: 'Perigoso', rewardHint: '+XP, --Forma Física, -Moral', effects: { xp: 40, stats: { formaFisica: -12, moral: -8, foco: -5 } }, outcomeText: 'Você ganha ritmo técnico, mas seu corpo acende alerta amarelo.' },
     ],
   },
   {
@@ -484,8 +484,8 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Torneio Beneficente de Sim-Racing',
     description: 'Pilotos reais e streamers convidam você para uma corrida virtual transmitida ao vivo.',
     options: [
-      { id: 'a', label: 'Participar e levar a sério pela vitória', riskTag: 'Diversão', rewardHint: '+XP, +Fãs, +Moral', effects: { xp: 60, stats: { fas: 14000, moral: 6, fama: 4 } }, outcomeText: 'Você dá show no simulador e conquista o público jovem.' },
-      { id: 'b', label: 'Descansar e assistir apenas como convidado', riskTag: 'Calmo', rewardHint: '+Forma Física', effects: { stats: { formaFisica: 5, fas: 4000 } }, outcomeText: 'Interação leve sem desgaste de reflexos.' },
+      { id: 'a', label: 'Participar e levar a sério pela vitória', riskTag: 'Diversão', rewardHint: '+XP, +Popularidade, +Moral', effects: { xp: 27, stats: { moral: 6, fama: 4 } }, outcomeText: 'Você dá show no simulador e conquista o público jovem.' },
+      { id: 'b', label: 'Descansar e assistir apenas como convidado', riskTag: 'Calmo', rewardHint: '+Forma Física', effects: { stats: { formaFisica: 5 } }, outcomeText: 'Interação leve sem desgaste de reflexos.' },
     ],
   },
   {
@@ -514,7 +514,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Treino Extremo no Calor',
     description: 'Seu preparador físico sugere uma semana em câmara térmica para enfrentar etapas tropicais.',
     options: [
-      { id: 'a', label: 'Completar o protocolo extremo de sauna e cardio', riskTag: 'Duro', rewardHint: '++Forma Física, +XP', effects: { stats: { formaFisica: 12, moral: 3 }, xp: 55 }, outcomeText: 'Você sai pronto para suportar 55°C dentro do cockpit.' },
+      { id: 'a', label: 'Completar o protocolo extremo de sauna e cardio', riskTag: 'Duro', rewardHint: '++Forma Física, +XP', effects: { stats: { formaFisica: 12, moral: 3 }, xp: 25 }, outcomeText: 'Você sai pronto para suportar 55°C dentro do cockpit.' },
       { id: 'b', label: 'Fazer treino moderado padrão', riskTag: 'Leve', rewardHint: '+Forma Física', effects: { stats: { formaFisica: 5, foco: 3 } }, outcomeText: 'Manutenção física segura sem estresse.' },
     ],
   },
@@ -524,8 +524,8 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Convite para Evento de Gala',
     description: 'Celebridades e astros de outros esportes convidam você para uma festa de luxo na cidade do GP.',
     options: [
-      { id: 'a', label: 'Ir por 1 hora, fazer contatos e sair cedo', riskTag: 'Equilibrado', rewardHint: '+Fama, +Fãs', effects: { stats: { fama: 6, fas: 9000, formaFisica: -2 } }, outcomeText: 'Fotos elegantes nos jornais sem comprometer o sono.' },
-      { id: 'b', label: 'Ficar até tarde aproveitando a vida de astro', riskTag: 'Risco Alto', rewardHint: '++Fama, -Foco, -Forma', effects: { stats: { fama: 11, fas: 16000, foco: -9, formaFisica: -8, confiancaEngenheiro: -5 } }, outcomeText: 'Você vira manchete social, mas chega lento na sexta.' },
+      { id: 'a', label: 'Ir por 1 hora, fazer contatos e sair cedo', riskTag: 'Equilibrado', rewardHint: '+Fama, +Popularidade', effects: { stats: { fama: 6, formaFisica: -2 } }, outcomeText: 'Fotos elegantes nos jornais sem comprometer o sono.' },
+      { id: 'b', label: 'Ficar até tarde aproveitando a vida de astro', riskTag: 'Risco Alto', rewardHint: '++Fama, -Foco, -Forma', effects: { stats: { fama: 11, foco: -9, formaFisica: -8, confiancaEngenheiro: -5 } }, outcomeText: 'Você vira manchete social, mas chega lento na sexta.' },
       { id: 'c', label: 'Ficar no hotel lendo anotações da pista', riskTag: 'Monge', rewardHint: '+Foco, +Confiança Eng.', effects: { stats: { foco: 8, confiancaEngenheiro: 4 } }, outcomeText: 'Totalmente imerso nos pontos de freada.' },
     ],
   },
@@ -535,7 +535,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Meditação e Treino Cognitivo',
     description: 'Um psicólogo esportivo oferece sessões de reflexo visual e controle de respiração.',
     options: [
-      { id: 'a', label: 'Adotar o treinamento mental na rotina', riskTag: 'Evolução', rewardHint: '++Foco, +XP', effects: { stats: { foco: 10, moral: 5 }, xp: 70 }, outcomeText: 'Seu tempo de reação nas luzes vermelhas melhora visivelmente.' },
+      { id: 'a', label: 'Adotar o treinamento mental na rotina', riskTag: 'Evolução', rewardHint: '++Foco, +XP', effects: { stats: { foco: 10, moral: 5 }, xp: 32 }, outcomeText: 'Seu tempo de reação nas luzes vermelhas melhora visivelmente.' },
       { id: 'b', label: 'Agradecer, mas manter seus rituais próprios', riskTag: 'Clássico', rewardHint: '+Moral', effects: { stats: { moral: 4 } }, outcomeText: 'Você confia na sua rotina de sempre.' },
     ],
   },
@@ -555,7 +555,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Apoio de um Ídolo Nacional',
     description: 'Um grande piloto histórico do seu país manda mensagem privada dando dicas de carreira.',
     options: [
-      { id: 'a', label: 'Marcar conversa longa para absorver tudo', riskTag: 'Sabedoria', rewardHint: '+XP, +Reputação, +Moral', effects: { xp: 85, stats: { reputacao: 6, moral: 8 } }, outcomeText: 'Conselhos valiosos que mudam sua leitura de campeonato.' },
+      { id: 'a', label: 'Marcar conversa longa para absorver tudo', riskTag: 'Sabedoria', rewardHint: '+XP, +Reputação, +Moral', effects: { xp: 38, stats: { reputacao: 6, moral: 8 } }, outcomeText: 'Conselhos valiosos que mudam sua leitura de campeonato.' },
       { id: 'b', label: 'Agradecer com carinho e seguir seu ritmo', riskTag: 'Rápido', rewardHint: '+Moral', effects: { stats: { moral: 5, foco: 3 } }, outcomeText: 'Incentivo extra para o próximo fim de semana.' },
     ],
   },
@@ -565,7 +565,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Pressão da Torcida Local',
     description: 'A expectativa sobre seus ombros atingiu um novo patamar após uma sequência forte.',
     options: [
-      { id: 'a', label: 'Usar a energia da torcida como combustível', riskTag: 'Inspirado', rewardHint: '+Moral, +Fãs', effects: { stats: { moral: 8, fas: 12000 } }, outcomeText: 'Você sente o apoio em cada curva.' },
+      { id: 'a', label: 'Usar a energia da torcida como combustível', riskTag: 'Inspirado', rewardHint: '+Moral, +Popularidade', effects: { stats: { moral: 8 } }, outcomeText: 'Você sente o apoio em cada curva.' },
       { id: 'b', label: 'Desligar notificações do celular durante o GP', riskTag: 'Blindado', rewardHint: '++Foco', effects: { stats: { foco: 9 } }, outcomeText: 'Silêncio absoluto entre você, o engenheiro e o volante.' },
     ],
   },
@@ -590,7 +590,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     description: 'Um rival ganhou vantagem cortando a chicane na volta final. A equipe pergunta se deve protocolar protesto oficial.',
     options: [
       { id: 'a', label: 'Protocolar o protesto junto aos comissários', riskTag: 'Rígido', rewardHint: '+Pontos/Rivalidade, -Fama', effects: { rivalDelta: 15, stats: { reputacao: 2, fama: -3, relacaoEquipe: 4 } }, outcomeText: 'Os comissários analisam as câmeras e o clima esquenta no paddock.' },
-      { id: 'b', label: 'Aceitar o resultado da pista sem tribunais', riskTag: 'Esportivo', rewardHint: '+Fama, +Fãs, +Reputação', effects: { stats: { fama: 5, fas: 9000, reputacao: 6 }, rivalDelta: -5 }, outcomeText: 'Sua postura esportiva ganha aplausos até do rival.' },
+      { id: 'b', label: 'Aceitar o resultado da pista sem tribunais', riskTag: 'Esportivo', rewardHint: '+Fama, +Popularidade, +Reputação', effects: { stats: { fama: 5, reputacao: 6 }, rivalDelta: -5 }, outcomeText: 'Sua postura esportiva ganha aplausos até do rival.' },
     ],
   },
   {
@@ -609,7 +609,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Aposta em Chuva no Setup',
     description: 'A previsão aponta 50% de chance de tempestade no domingo. Você trava o acerto agora (Parc Fermé).',
     options: [
-      { id: 'a', label: 'Configurar suspensão macia e mais asa para chuva', riskTag: 'Aposta', rewardHint: '+Chuva, -Velocidade no Seco', effects: { xp: 45, stats: { confiancaEngenheiro: 4 }, setFlag: 'wet_setup_gamble' }, outcomeText: 'Se chover, você terá o melhor carro da pista.' },
+      { id: 'a', label: 'Configurar suspensão macia e mais asa para chuva', riskTag: 'Aposta', rewardHint: '+Chuva, -Velocidade no Seco', effects: { xp: 20, stats: { confiancaEngenheiro: 4 }, setFlag: 'wet_setup_gamble' }, outcomeText: 'Se chover, você terá o melhor carro da pista.' },
       { id: 'b', label: 'Manter acerto equilibrado padrão', riskTag: 'Seguro', rewardHint: 'Equilíbrio total', effects: { stats: { foco: 4, moral: 3 } }, outcomeText: 'Carro previsível em qualquer condição.' },
     ],
   },
@@ -620,7 +620,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     description: 'Sua unidade de potência já tem alto desgaste. Trocar agora gera punição no grid; segurar arrisca quebra.',
     options: [
       { id: 'a', label: 'Segurar o motor velho e gerenciar rotações', riskTag: 'Alto Risco', rewardHint: 'Sem punição, Risco DNF', effects: { stats: { confiancaEngenheiro: 3, foco: 4 } }, outcomeText: 'Os engenheiros monitoram cada grau de temperatura.' },
-      { id: 'b', label: 'Instalar motor novo e cumprir penalidade estratégica', riskTag: 'Estratégico', rewardHint: '+Ritmo próxima prova, +XP', effects: { nextRaceBonus: 0.16, xp: 40, stats: { relacaoEquipe: 4 } }, outcomeText: 'Motor zero quilômetro pronto para render potência máxima.' },
+      { id: 'b', label: 'Instalar motor novo e cumprir penalidade estratégica', riskTag: 'Estratégico', rewardHint: '+Ritmo próxima prova, +XP', effects: { nextRaceBonus: 0.16, xp: 20, stats: { relacaoEquipe: 4 } }, outcomeText: 'Motor zero quilômetro pronto para render potência máxima.' },
     ],
   },
   {
@@ -629,7 +629,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Atualização Experimental na Sexta',
     description: 'Um novo assoalho chegou de madrugada, sem testes prévios em túnel de vento.',
     options: [
-      { id: 'a', label: 'Instalar no carro e testar diretamente no TL1', riskTag: 'Ousado', rewardHint: '+Pontos P&D, Risco Acerto', effects: { resourcePoints: 190, stats: { confiancaEngenheiro: 5 } }, outcomeText: 'Seus feedbacks detalhados rendem ouro para a engenharia.' },
+      { id: 'a', label: 'Instalar no carro e testar diretamente no TL1', riskTag: 'Ousado', rewardHint: '+Pontos P&D, Risco Acerto', effects: { resourcePoints: 57, stats: { confiancaEngenheiro: 5 } }, outcomeText: 'Seus feedbacks detalhados rendem ouro para a engenharia.' },
       { id: 'b', label: 'Deixar para os testes privados e manter pacote estável', riskTag: 'Seguro', rewardHint: '+Foco, +Moral', effects: { stats: { foco: 5, moral: 4 } }, outcomeText: 'Carro na mão desde a primeira volta.' },
     ],
   },
@@ -639,7 +639,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Debate sobre Limites de Pista',
     description: 'Na reunião dos pilotos com a FIA, vários competidores reclamam das linhas brancas rígidas.',
     options: [
-      { id: 'a', label: 'Defender regras claras e brita nas saídas', riskTag: 'Raiz', rewardHint: '+Reputação, +Fãs', effects: { stats: { reputacao: 6, fas: 8000 } }, outcomeText: 'Pilotos clássicos e fãs apoiam sua posição.' },
+      { id: 'a', label: 'Defender regras claras e brita nas saídas', riskTag: 'Raiz', rewardHint: '+Reputação, +Popularidade', effects: { stats: { reputacao: 6 } }, outcomeText: 'Pilotos clássicos e fãs apoiam sua posição.' },
       { id: 'b', label: 'Pedir mais tolerância em disputas lado a lado', riskTag: 'Show', rewardHint: '+Fama, +Moral', effects: { stats: { fama: 5, moral: 4 } }, outcomeText: 'Você quer liberdade para duelos épicos.' },
     ],
   },
@@ -649,8 +649,8 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Treino Extra de Largada',
     description: 'Após os treinos livres, você tem tempo para mais simulações de embreagem ou ajustar o diferencial.',
     options: [
-      { id: 'a', label: 'Praticar 10 largadas seguidas no fim da reta', riskTag: 'Reflexo', rewardHint: '+XP Largada', effects: { xp: 65, unlockTrait: 'Especialista em Largadas' }, outcomeText: 'O ponto de mordida da embreagem fica gravado na memória.' },
-      { id: 'b', label: 'Ajustar mapeamento de freio-motor com engenheiro', riskTag: 'Técnico', rewardHint: '+Confiança Eng., +XP', effects: { stats: { confiancaEngenheiro: 7 }, xp: 50 }, outcomeText: 'Entrada de curva muito mais estável.' },
+      { id: 'a', label: 'Praticar 10 largadas seguidas no fim da reta', riskTag: 'Reflexo', rewardHint: '+XP Largada', effects: { xp: 29, unlockTrait: 'Especialista em Largadas' }, outcomeText: 'O ponto de mordida da embreagem fica gravado na memória.' },
+      { id: 'b', label: 'Ajustar mapeamento de freio-motor com engenheiro', riskTag: 'Técnico', rewardHint: '+Confiança Eng., +XP', effects: { stats: { confiancaEngenheiro: 7 }, xp: 23 }, outcomeText: 'Entrada de curva muito mais estável.' },
     ],
   },
   {
@@ -669,7 +669,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     title: 'Análise de Pneus Pós-Treino',
     description: 'A Pirelli alerta para bolhas no pneu dianteiro esquerdo caso o carro ataque demais as zebras.',
     options: [
-      { id: 'a', label: 'Adaptar sua linha para poupar a borracha', riskTag: 'Estratégico', rewardHint: '+Gestão Pneus, +XP', effects: { xp: 60, nextRaceBonus: 0.06, stats: { confiancaEngenheiro: 5 } }, outcomeText: 'Você estende a janela de pit stop em várias voltas.' },
+      { id: 'a', label: 'Adaptar sua linha para poupar a borracha', riskTag: 'Estratégico', rewardHint: '+Gestão Pneus, +XP', effects: { xp: 27, nextRaceBonus: 0.06, stats: { confiancaEngenheiro: 5 } }, outcomeText: 'Você estende a janela de pit stop em várias voltas.' },
       { id: 'b', label: 'Manter linha agressiva e apostar em duas paradas', riskTag: 'Ataque', rewardHint: '+Moral, +Foco', effects: { stats: { moral: 5, foco: 3 } }, outcomeText: 'Ritmo máximo de classificação durante toda a prova.' },
     ],
   },
@@ -680,7 +680,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     description: 'Um acidente interrompeu o treino decisivo. Restam apenas 4 minutos para fechar volta rápida.',
     options: [
       { id: 'a', label: 'Sair na fila imediatamente para pegar pista livre', riskTag: 'Decisivo', rewardHint: '+Quali bônus', effects: { nextRaceBonus: 0.1, stats: { foco: 5 } }, outcomeText: 'Estratégia cirúrgica no relógio do pit lane.' },
-      { id: 'b', label: 'Esperar 40 segundos para pegar vácuo e pista emborrachada', riskTag: 'Risco Tráfego', rewardHint: '+XP, +Moral', effects: { xp: 50, stats: { moral: 4 } }, outcomeText: 'Você crava os setores com confiança.' },
+      { id: 'b', label: 'Esperar 40 segundos para pegar vácuo e pista emborrachada', riskTag: 'Risco Tráfego', rewardHint: '+XP, +Moral', effects: { xp: 23, stats: { moral: 4 } }, outcomeText: 'Você crava os setores com confiança.' },
     ],
   },
   {
@@ -690,7 +690,7 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     description: 'Sua popularidade em alta abriu portas para uma noite exclusiva com diretores globais de grandes patrocinadores.',
     minPopularity: 70,
     options: [
-      { id: 'a', label: 'Fazer discurso carismático e estreitar laços', riskTag: 'Mídia', rewardHint: '+Popularidade, +Dinheiro', effects: { stats: { popularidade: 6, fama: 5, fas: 20000 }, balance: 280 }, outcomeText: 'Seu nome vira o assunto principal entre executivos do paddock.' },
+      { id: 'a', label: 'Fazer discurso carismático e estreitar laços', riskTag: 'Mídia', rewardHint: '+Popularidade, +Dinheiro', effects: { stats: { popularidade: 6, fama: 5 }, balance: 280 }, outcomeText: 'Seu nome vira o assunto principal entre executivos do paddock.' },
       { id: 'b', label: 'Apresentar proposta técnica e focar em credibilidade', riskTag: 'Seguro', rewardHint: '+Reputação, +Relação Equipe', effects: { stats: { reputacao: 6, relacaoEquipe: 4, popularidade: 2 }, balance: 180 }, outcomeText: 'As marcas elogiam sua postura profissional e fecham parcerias.' },
     ],
   },
@@ -701,8 +701,8 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     description: 'Uma emissora internacional quer fazer de você o rosto oficial da transmissão da próxima temporada.',
     minPopularity: 70,
     options: [
-      { id: 'a', label: 'Gravar comercial completo durante a folga', riskTag: 'Médio Risco', rewardHint: '++Popularidade, ++Dinheiro, -Físico', effects: { stats: { popularidade: 8, fama: 7, fas: 30000, formaFisica: -4 }, balance: 350 }, outcomeText: 'O comercial passa em 40 países e multiplica sua torcida.' },
-      { id: 'b', label: 'Negociar versão curta para não cansar antes do GP', riskTag: 'Equilibrado', rewardHint: '+Popularidade, +Foco', effects: { stats: { popularidade: 4, foco: 4, fas: 12000 }, balance: 150 }, outcomeText: 'Exposição certeira sem comprometer a preparação.' },
+      { id: 'a', label: 'Gravar comercial completo durante a folga', riskTag: 'Médio Risco', rewardHint: '++Popularidade, ++Dinheiro, -Físico', effects: { stats: { popularidade: 8, fama: 7, formaFisica: -4 }, balance: 350 }, outcomeText: 'O comercial passa em 40 países e multiplica sua torcida.' },
+      { id: 'b', label: 'Negociar versão curta para não cansar antes do GP', riskTag: 'Equilibrado', rewardHint: '+Popularidade, +Foco', effects: { stats: { popularidade: 4, foco: 4 }, balance: 150 }, outcomeText: 'Exposição certeira sem comprometer a preparação.' },
     ],
   },
   {
@@ -712,8 +712,8 @@ export const NARRATIVE_EVENTS: NarrativeEvent[] = [
     description: 'Você foi escolhido capitão de uma prova beneficente exibida ao vivo para milhões de espectadores.',
     minPopularity: 70,
     options: [
-      { id: 'a', label: 'Promover grande festa com fãs e ex-campeões', riskTag: 'Popular', rewardHint: '++Popularidade, +Moral', effects: { stats: { popularidade: 7, moral: 8, fas: 28000 } }, outcomeText: 'O evento bate recorde de audiência e arrecadação.' },
-      { id: 'b', label: 'Chamar jovens do kart para dividir os holofotes', riskTag: 'Inspirador', rewardHint: '+Reputação, +Popularidade, +XP', effects: { stats: { reputacao: 6, popularidade: 5, moral: 5 }, xp: 50 }, outcomeText: 'Todo o paddock aplaude seu gesto com a nova geração.' },
+      { id: 'a', label: 'Promover grande festa com fãs e ex-campeões', riskTag: 'Popular', rewardHint: '++Popularidade, +Moral', effects: { stats: { popularidade: 7, moral: 8 } }, outcomeText: 'O evento bate recorde de audiência e arrecadação.' },
+      { id: 'b', label: 'Chamar jovens do kart para dividir os holofotes', riskTag: 'Inspirador', rewardHint: '+Reputação, +Popularidade, +XP', effects: { stats: { reputacao: 6, popularidade: 5, moral: 5 }, xp: 23 }, outcomeText: 'Todo o paddock aplaude seu gesto com a nova geração.' },
     ],
   },
   {

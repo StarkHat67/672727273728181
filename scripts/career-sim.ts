@@ -3,6 +3,8 @@ import { TIER_CONFIG } from '../src/data/teams';
 import {
   checkDominantClinch,
   createNewCareer,
+  EXTRA_TRAINING_FITNESS_COST,
+  EXTRA_TRAINING_XP,
   finalizeSeasonAndAdvance,
   generateContractOffers,
   getCarUpgradeCost,
@@ -14,6 +16,7 @@ import {
   getRaceXpGain,
   getSkillUpgradeCost,
   getTierSkillCap,
+  getXpBankCap,
   mulberry32,
   validateCareerIntegrity,
 } from '../src/engine/careerEngine';
@@ -47,10 +50,11 @@ const SKILL_KEYS: SkillKey[] = [
 
 const RD_BRANCHES: (keyof CarUpgrades)[] = ['aero', 'motor', 'chassi', 'confiabilidade', 'pneus'];
 
-function spendXpEfficiently(state: CareerState): CareerState {
+function spendXpEfficiently(state: CareerState): { state: CareerState; upgradesDone: number } {
   const cap = getTierSkillCap(state.tier);
   let player = { ...state.player, skills: { ...state.player.skills } };
   let upgraded = true;
+  let upgradesDone = 0;
 
   while (upgraded) {
     upgraded = false;
@@ -69,7 +73,7 @@ function spendXpEfficiently(state: CareerState): CareerState {
 
     const candidates = SKILL_KEYS
       .filter((k) => player.skills[k] < cap && player.skills[k] < 10)
-      .map((k) => ({ key: k, cost: getSkillUpgradeCost(player.skills[k]), prio: priority[k] }))
+      .map((k) => ({ key: k, cost: getSkillUpgradeCost(player.skills[k], player.skills), prio: priority[k] }))
       .sort((a, b) => (a.cost !== b.cost ? a.cost - b.cost : a.prio - b.prio));
 
     if (candidates.length > 0 && player.xp >= candidates[0].cost) {
@@ -80,12 +84,13 @@ function spendXpEfficiently(state: CareerState): CareerState {
         skills: { ...player.skills, [target]: player.skills[target] + 1 },
       };
       upgraded = true;
+      upgradesDone++;
     }
   }
 
   const newRating = getPlayerOverallRating(player);
   const drivers = state.drivers.map((d) => (d.id === player.id ? { ...d, rating: newRating } : d));
-  return { ...state, player, drivers };
+  return { state: { ...state, player, drivers }, upgradesDone };
 }
 
 function spendRdEfficiently(state: CareerState): { state: CareerState; upgradesDone: number } {
@@ -147,22 +152,29 @@ function buyPersonalSupport(state: CareerState): CareerState {
     };
   }
 
-  // Buy extra training once per race in junior/F1 if affordable and skills aren't all capped
+  // Buy extra training opportunistically when fitness is high (>= 82) — realistic -10 fitness tradeoff
   const cap = getTierSkillCap(next.tier);
   const hasUncappedSkill = SKILL_KEYS.some((k) => next.player.skills[k] < cap);
   const roundKey = `${next.year}_${next.round}`;
   if (
+    next.tier !== 'KART' &&
     hasUncappedSkill &&
     next.extraTrainingRoundKey !== roundKey &&
-    next.player.balance >= costs.extraTraining * 2
+    next.player.balance >= costs.extraTraining * 4 &&
+    next.player.stats.formaFisica >= 82
   ) {
+    const xpCap = getXpBankCap(next);
     next = {
       ...next,
       extraTrainingRoundKey: roundKey,
       player: {
         ...next.player,
         balance: next.player.balance - costs.extraTraining,
-        xp: next.player.xp + 40,
+        xp: Math.min(xpCap, next.player.xp + EXTRA_TRAINING_XP),
+        stats: {
+          ...next.player.stats,
+          formaFisica: Math.max(35, next.player.stats.formaFisica - EXTRA_TRAINING_FITNESS_COST),
+        },
       },
     };
   }
@@ -302,7 +314,9 @@ function simulateOrganicRace(state: CareerState, roundIdx: number): CareerState 
   const winBonus = result.finishPos === 1 ? (state.contractWinBonus ?? Math.round(state.player.salary * 0.03)) : 0;
   const { lapPositions: _omitLapPositions, ...compactResult } = result;
   const repDelta = result.finishPos === 1 ? 3 : result.finishPos <= 3 ? 2 : result.finishPos <= 10 ? 1 : result.dnf ? -1 : 0;
-  const physDelta = -2 + team.facilities.academia + (state.hasPersonalPhysio ? 3 : 0);
+  const didExtraTraining = state.extraTrainingRoundKey === `${state.year}_${state.round}`;
+  const physDelta = didExtraTraining ? 0 : -2 + team.facilities.academia + (state.hasPersonalPhysio ? 3 : 0);
+  const xpCap = getXpBankCap(state);
 
   let nextState: CareerState = {
     ...state,
@@ -313,7 +327,7 @@ function simulateOrganicRace(state: CareerState, roundIdx: number): CareerState 
     resourcePoints: state.resourcePoints + rpGain,
     player: {
       ...state.player,
-      xp: state.player.xp + xpGain,
+      xp: Math.min(xpCap, state.player.xp + xpGain),
       balance: state.player.balance + perRaceSalary + winBonus,
       stats: {
         ...state.player.stats,
@@ -353,10 +367,19 @@ function simulateFullCareer(careerIdx: number) {
   let f1FirstSeasonWins: number | null = null;
   let f1Seasons = 0;
   let f1UpgradesTotal = 0;
+  let f1RpTotal = 0;
+  let f1XpTotal = 0;
+  let f1RacesTotal = 0;
   let f1TitlesIn14 = 0;
   let maxViolations = 0;
+  let firstKartUpgradeRace: number | null = null;
+  let kartSeasonUpgrades = 0;
+  let kartXpTotal = 0;
+  let kartRacesTotal = 0;
+  let kartSeasonDone = false;
 
   for (let season = 1; season <= 20; season++) {
+    const isKartFirstSeason = !kartSeasonDone && state.tier === 'KART';
     if (state.tier === 'F1') {
       f1Seasons++;
       if (f1DebutAge === null) {
@@ -366,14 +389,39 @@ function simulateFullCareer(careerIdx: number) {
     }
 
     let seasonUpgrades = 0;
+    const rpAtStart = state.resourcePoints;
+    const xpBeforeSeasonRaces = { kart: kartXpTotal, f1: f1XpTotal };
     for (let r = 0; r < state.calendar.length; r++) {
       state = buyPersonalSupport(state);
+      const prevRp = state.resourcePoints;
+      const prevXp = state.player.xp;
       state = simulateOrganicRace(state, r);
-      state = spendXpEfficiently(state);
+      const latestRes = state.seasonResults[state.seasonResults.length - 1];
+      if (latestRes) {
+        if (state.tier === 'KART' && isKartFirstSeason) {
+          kartXpTotal += getRaceXpGain(state, latestRes);
+          kartRacesTotal++;
+        } else if (state.tier === 'F1') {
+          f1XpTotal += getRaceXpGain(state, latestRes);
+          f1RpTotal += getRaceRpGain(state, latestRes);
+          f1RacesTotal++;
+        }
+      }
+      void prevRp;
+      void prevXp;
+      const xpRes = spendXpEfficiently(state);
+      state = xpRes.state;
+      if (isKartFirstSeason && xpRes.upgradesDone > 0) {
+        if (firstKartUpgradeRace === null) firstKartUpgradeRace = r + 1;
+        kartSeasonUpgrades += xpRes.upgradesDone;
+      }
       const rd = spendRdEfficiently(state);
       state = rd.state;
       seasonUpgrades += rd.upgradesDone;
     }
+    void rpAtStart;
+    void xpBeforeSeasonRaces;
+    if (isKartFirstSeason) kartSeasonDone = true;
 
     if (state.tier === 'F1') {
       f1UpgradesTotal += seasonUpgrades;
@@ -385,7 +433,6 @@ function simulateFullCareer(careerIdx: number) {
 
     // End season check
     if (state.player.age + 1 >= 45 || season === 20) {
-      // Record final year into history count for summary check
       const offers = generateContractOffers(state);
       const dummyRecord = finalizeSeasonAndAdvance(state, offers[0]);
       const last = dummyRecord.careerHistory[dummyRecord.careerHistory.length - 1];
@@ -418,11 +465,19 @@ function simulateFullCareer(careerIdx: number) {
 
   const totalF1Titles = state.careerHistory.filter((h) => h.tier === 'F1' && h.champion).length;
   const avgF1Upgrades = f1Seasons > 0 ? f1UpgradesTotal / f1Seasons : 0;
+  const avgF1RpSeason = f1Seasons > 0 ? f1RpTotal / f1Seasons : 0;
+  const avgKartXp = kartRacesTotal > 0 ? kartXpTotal / kartRacesTotal : 0;
+  const avgF1Xp = f1RacesTotal > 0 ? f1XpTotal / f1RacesTotal : 0;
   const finalBalanceM = state.player.balance / 1000;
 
   return {
     careerIdx: careerIdx + 1,
     personality,
+    firstKartUpgradeRace,
+    kartSeasonUpgrades,
+    avgKartXp,
+    avgF1Xp,
+    avgF1RpSeason,
     f1DebutAge,
     f1DebutOvr,
     f1FirstSeasonWins,
@@ -438,21 +493,29 @@ function simulateFullCareer(careerIdx: number) {
 
 console.log('=== CAREER SIM: 5 CARREIRAS ORGÂNICAS COMPLETAS (ATÉ 20 TEMPORADAS) ===');
 let anyFail = false;
+let ovr99Count = 0;
 
 for (let i = 0; i < 5; i++) {
   const res = simulateFullCareer(i);
+  if (res.finalOvr >= 99) ovr99Count++;
   console.log(
     `Carreira #${res.careerIdx} (${res.personality}): ` +
-      `Estreia F1=${res.f1DebutAge ?? '-'} anos / OVR ${res.f1DebutOvr ?? '-'} | ` +
-      `Vitórias 1ª F1=${res.f1FirstSeasonWins ?? '-'} | ` +
-      `Títulos F1(<=14temp)=${res.f1TitlesIn14} (total=${res.totalF1Titles} em ${res.f1Seasons} temp F1) | ` +
-      `Saldo=US$ ${res.finalBalanceM.toFixed(1)}M | ` +
-      `Upgrades/F1=${res.avgF1Upgrades.toFixed(2)} | ` +
-      `OVR Final=${res.finalOvr} | ` +
-      `Violações=${res.maxViolations}`
+      `Kart 1ºupg=C${res.firstKartUpgradeRace ?? '-'} / upgs=${res.kartSeasonUpgrades} / XP=${res.avgKartXp.toFixed(1)} | ` +
+      `Estreia F1=${res.f1DebutAge ?? '-'}a OVR ${res.f1DebutOvr ?? '-'} | ` +
+      `F1 XP=${res.avgF1Xp.toFixed(1)} RP/temp=${res.avgF1RpSeason.toFixed(0)} Upg/temp=${res.avgF1Upgrades.toFixed(2)} | ` +
+      `Tít(<=14)=${res.f1TitlesIn14} | Saldo=US$ ${res.finalBalanceM.toFixed(1)}M | ` +
+      `OVR=${res.finalOvr} | Viol=${res.maxViolations}`
   );
 
   if (
+    res.firstKartUpgradeRace === null ||
+    res.firstKartUpgradeRace < 2 ||
+    res.firstKartUpgradeRace > 3 ||
+    res.kartSeasonUpgrades < 2 ||
+    res.kartSeasonUpgrades > 3 ||
+    res.f1DebutAge === null ||
+    res.f1DebutAge < 19 ||
+    res.f1DebutAge > 22 ||
     res.f1DebutOvr === null ||
     res.f1DebutOvr < 82 ||
     res.f1DebutOvr > 88 ||
@@ -460,13 +523,16 @@ for (let i = 0; i < 5; i++) {
     res.f1FirstSeasonWins > 6 ||
     res.f1TitlesIn14 > 7 ||
     res.finalBalanceM >= 120 ||
-    res.avgF1Upgrades < 6 ||
-    res.avgF1Upgrades > 9 ||
+    res.avgF1Upgrades < 3.5 ||
+    res.avgF1Upgrades > 5.5 ||
     res.maxViolations > 0
   ) {
     anyFail = true;
   }
 }
+
+console.log(`Carreiras com OVR final 99: ${ovr99Count}/5 (meta: <= 2/5)`);
+if (ovr99Count > 2) anyFail = true;
 
 if (anyFail) {
   console.error('\nALERTA: Pelo menos uma métrica ficou fora da meta.');

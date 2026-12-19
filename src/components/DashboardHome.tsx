@@ -1,833 +1,719 @@
-import React from 'react';
-import { motion } from 'framer-motion';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
   ChevronRight,
-  Flag,
-  Flame,
-  GraduationCap,
-  Info,
+  CloudRain,
+  Compass,
   Palette,
   Play,
-  Sparkles,
-  Trophy,
+  Thermometer,
   Wrench,
+  Zap,
 } from 'lucide-react';
+import heroBackdrop from '../assets/images/f1_apex_title_backdrop_1797588711272.jpg';
 import { CIRCUITS } from '../data/circuits';
 import { getPopularityTitle } from '../data/livingWorld';
 import { resolvePlayerLivery } from '../data/livery';
-import { STAT_TOOLTIPS } from '../data/skills';
 import { TIER_CONFIG } from '../data/teams';
-import { getDriverStandings, getPerRaceSalary, getPlayerTeam, getTeammate, isSprintWeekend } from '../engine/careerEngine';
-import { getRaceLaps } from '../engine/raceEngine';
-import { CareerState, CarUpgrades, MainTab } from '../types/game';
+import {
+  getDriverStandings,
+  getPlayerTeam,
+  getSkillUpgradeCost,
+  getTierSkillCap,
+  isSprintWeekend,
+} from '../engine/careerEngine';
+import { generateWeatherForecast, getRaceLaps } from '../engine/raceEngine';
+import {
+  formatEventAriaLabel,
+  formatEventTitle,
+  getTierFeatures,
+  getWeekendInitialWeather,
+  getWeekendWeatherSeed,
+} from '../engine/tierFeatures';
+import { CareerState, CircuitData, MainTab } from '../types/game';
 import { CarCenterpiece } from './CarCenterpiece';
-import { CountUpNumber, MiniBarChart } from './CountUpNumber';
-import { TeamBadge } from './TeamBadge';
 
 interface DashboardHomeProps {
   state: CareerState;
   showTutorial?: boolean;
   animationsEnabled?: boolean;
   onStartRaceWeekend: () => void;
+  onSimulateRace?: () => void;
   onNavigate: (tab: MainTab) => void;
   onDismissTutorial: () => void;
 }
 
-const formatMoneyK = (k: number) =>
-  k >= 1000 ? `US$ ${(k / 1000).toFixed(2).replace('.', ',')}M` : `US$ ${k.toLocaleString('pt-BR')}k`;
+const getEstimatedTempC = (circuit: CircuitData | undefined): number => {
+  if (!circuit) return 24;
+  if (circuit.rainChance >= 0.4) return 19;
+  const hotIds = ['bahrain', 'jeddah', 'miami', 'singapore', 'qatar', 'abudhabi', 'lasvegas'];
+  if (hotIds.includes(circuit.id)) return circuit.id === 'lasvegas' ? 16 : 31;
+  const coolIds = ['spa', 'silverstone', 'canada', 'zandvoort', 'suzuka'];
+  if (coolIds.includes(circuit.id)) return 18;
+  return 24;
+};
+
+const getContrastText = (hex: string): string => {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return '#FFFFFF';
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.62 ? '#08090C' : '#FFFFFF';
+};
 
 export const DashboardHome: React.FC<DashboardHomeProps> = ({
   state,
-  showTutorial = true,
   animationsEnabled = true,
   onStartRaceWeekend,
+  onSimulateRace,
   onNavigate,
-  onDismissTutorial,
 }) => {
   const team = getPlayerTeam(state);
-  const teammate = getTeammate(state);
   const playerLivery = resolvePlayerLivery(state.player, team);
-  const standings = getDriverStandings(state);
+  const standings = useMemo(() => getDriverStandings(state), [state]);
   const playerRank = Math.max(1, standings.findIndex((s) => s.driver.id === state.player.id) + 1);
-  const playerPts = state.driverPoints[state.player.id] ?? 0;
+  const playerEntry = standings.find((s) => s.driver.id === state.player.id);
+  const playerPts = playerEntry?.points ?? state.driverPoints[state.player.id] ?? 0;
 
-  const wins = state.seasonResults.filter((r) => r.finishPos === 1);
-  const podiumsCount = state.seasonResults.filter((r) => r.finishPos <= 3).length;
-  const polesCount = state.seasonResults.filter((r) => r.pole).length;
-  const fastestCount = state.seasonResults.filter((r) => r.fastestLap).length;
+  const leader = standings[0];
+  const leaderTeam = useMemo(
+    () => state.teams.find((t) => t.id === leader?.driver.teamId) ?? team,
+    [state.teams, leader, team]
+  );
+  const leaderTextColor = getContrastText(leaderTeam.primaryColor);
 
-  const pointsPerRace = state.seasonResults.map((r) => r.points);
-  const gridHistory = state.seasonResults.map((r) => 22 - r.gridPos);
-  const finishHistory = state.seasonResults.map((r) => 22 - r.finishPos);
-  const avgGrid =
-    state.seasonResults.length > 0
-      ? Number((state.seasonResults.reduce((s, r) => s + r.gridPos, 0) / state.seasonResults.length).toFixed(1))
-      : 0;
-  const avgFinish =
-    state.seasonResults.length > 0
-      ? Number((state.seasonResults.reduce((s, r) => s + r.finishPos, 0) / state.seasonResults.length).toFixed(1))
-      : 0;
-
+  const tierFeat = getTierFeatures(state.tier);
   const nextCircuitId = state.calendar[state.round];
   const nextCircuit = CIRCUITS.find((c) => c.id === nextCircuitId);
   const isSeasonComplete = state.round >= state.calendar.length;
-  const isSprintNext = !isSeasonComplete && isSprintWeekend(state, nextCircuitId);
-  const perRaceSalary = getPerRaceSalary(state);
+  const isSprintNext = !isSeasonComplete && tierFeat.hasSprint && isSprintWeekend(state, nextCircuitId);
+  const raceLaps = nextCircuit ? getRaceLaps(nextCircuit, state.tier) : 0;
+
+  const weekendForecast = useMemo(() => {
+    if (!nextCircuit || isSeasonComplete) return null;
+    const wSeed = getWeekendWeatherSeed(state.seed, state.year, state.round, nextCircuit.id);
+    const initialW = getWeekendInitialWeather(nextCircuit, wSeed);
+    return generateWeatherForecast(nextCircuit, raceLaps, initialW, wSeed);
+  }, [nextCircuit, isSeasonComplete, state.seed, state.year, state.round, raceLaps]);
+
+  const rainPct = weekendForecast
+    ? weekendForecast.rainProbabilityPct
+    : nextCircuit
+      ? Math.round(nextCircuit.rainChance * 100)
+      : 0;
+  const isRainLikely = Boolean(
+    weekendForecast && (weekendForecast.initialWeather !== 'SECO' || weekendForecast.headline.toLowerCase().includes('chuva'))
+  );
+  const estimatedTemp = getEstimatedTempC(nextCircuit);
+  const racesRemaining = Math.max(0, state.calendar.length - state.round);
+  const targetPosition = state.contractTargetPosition ?? 5;
+  const onTarget = playerRank <= targetPosition;
+  const eventTitle = isSeasonComplete
+    ? 'Fim da Temporada'
+    : nextCircuit
+      ? formatEventTitle(nextCircuit, state.tier)
+      : tierFeat.eventWord;
+
+  const wins = state.seasonResults.filter((r) => r.finishPos === 1).length;
+  const podiums = state.seasonResults.filter((r) => r.finishPos <= 3).length;
+  const poles = state.seasonResults.filter((r) => r.pole).length;
   const popValue = state.player.stats.popularidade ?? 30;
   const popInfo = getPopularityTitle(popValue);
-  const sponsor = state.personalSponsor?.sponsor ?? null;
-  const canAcademy = state.tier === 'F2' || state.tier === 'F1';
 
-  const handleInspectPart = (_part: keyof CarUpgrades) => {
-    onNavigate('rd');
-  };
+  const tierCap = getTierSkillCap(state.tier);
+  const hasSkillUpgrade = Object.values(state.player.skills).some(
+    (lvl) => lvl < tierCap && lvl < 10 && state.player.xp >= getSkillUpgradeCost(lvl, state.player.skills)
+  );
+  const hasRdUpgrade = state.resourcePoints >= 120;
+
+  // Motion permission: respect both user setting and prefers-reduced-motion
+  const [motionAllowed, setMotionAllowed] = useState(animationsEnabled);
+  useEffect(() => {
+    const mq = typeof window !== 'undefined' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    const sync = () => setMotionAllowed(animationsEnabled && !(mq?.matches ?? false));
+    sync();
+    if (mq?.addEventListener) {
+      mq.addEventListener('change', sync);
+      return () => mq.removeEventListener('change', sync);
+    }
+  }, [animationsEnabled]);
+
+  // Direct DOM scroll parallax (photo 0.3x, car 0.6x, text 1x) — zero React re-renders
+  const photoParallaxRef = useRef<HTMLDivElement | null>(null);
+  const carParallaxRef = useRef<HTMLDivElement | null>(null);
+  const textParallaxRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!motionAllowed) {
+      if (photoParallaxRef.current) photoParallaxRef.current.style.transform = '';
+      if (carParallaxRef.current) carParallaxRef.current.style.transform = '';
+      if (textParallaxRef.current) textParallaxRef.current.style.transform = '';
+      return;
+    }
+
+    let rafId: number | null = null;
+    const updateTransforms = () => {
+      rafId = null;
+      const y = Math.min(240, Math.max(0, window.scrollY || 0));
+      if (photoParallaxRef.current) {
+        photoParallaxRef.current.style.transform = `translate3d(0, ${(y * 0.3).toFixed(1)}px, 0)`;
+      }
+      if (carParallaxRef.current) {
+        carParallaxRef.current.style.transform = `translate3d(0, ${(y * 0.6).toFixed(1)}px, 0)`;
+      }
+      if (textParallaxRef.current) {
+        textParallaxRef.current.style.transform = `translate3d(0, ${(y * 1).toFixed(1)}px, 0)`;
+      }
+    };
+
+    const onScroll = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(updateTransforms);
+    };
+
+    updateTransforms();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [motionAllowed]);
+
+  // Compact frosted leaderboard: Top 3 + highlighted player row
+  const leaderboardRows = useMemo(() => {
+    const top3 = standings.slice(0, 3);
+    const playerInTop3 = top3.some((s) => s.driver.id === state.player.id);
+    if (playerInTop3) {
+      const fourth = standings[3];
+      return fourth ? [...top3, fourth].map((entry, idx) => ({ entry, rank: idx + 1, isGapRow: false })) : top3.map((entry, idx) => ({ entry, rank: idx + 1, isGapRow: false }));
+    }
+    const rows = top3.map((entry, idx) => ({ entry, rank: idx + 1, isGapRow: false }));
+    if (playerEntry) {
+      rows.push({ entry: playerEntry, rank: playerRank, isGapRow: true });
+    }
+    return rows;
+  }, [standings, state.player.id, playerEntry, playerRank]);
+
+  const leaderPts = leader?.points ?? 0;
+
+  // Next decision copy (single concise line)
+  const nextDecision = useMemo(() => {
+    if (state.pendingRegulationSummary) {
+      return {
+        label: 'Regulamento',
+        title: `Nova regra técnica · ${state.pendingRegulationSummary.title}`,
+        meta: state.pendingRegulationSummary.effectLine,
+        actionLabel: 'Revisar',
+        onClick: () => onNavigate('car'),
+      };
+    }
+    if (state.rival?.arcChapter === 'climax') {
+      return {
+        label: 'Rivalidade',
+        title: `Desfecho aberto com ${state.rival.name}`,
+        meta: 'Escolha o tom da disputa no paddock',
+        actionLabel: 'Decidir',
+        onClick: () => onNavigate('paddock'),
+      };
+    }
+    if (hasSkillUpgrade) {
+      return {
+        label: 'Evolução',
+        title: 'Upgrade de habilidade disponível',
+        meta: `${state.player.xp} XP prontos para investir`,
+        actionLabel: 'Habilidades',
+        onClick: () => onNavigate('career'),
+      };
+    }
+    if (hasRdUpgrade) {
+      return {
+        label: 'P&D',
+        title: 'Peça pronta para desenvolvimento',
+        meta: `${state.resourcePoints} PR disponíveis na fábrica`,
+        actionLabel: 'Desenvolver',
+        onClick: () => onNavigate('car'),
+      };
+    }
+    if (state.activeRegulation && state.tier === 'F1') {
+      return {
+        label: `Regulamento ${state.activeRegulation.year}`,
+        title: state.activeRegulation.title,
+        meta: state.activeRegulation.effectLine,
+        actionLabel: 'Ver P&D',
+        onClick: () => onNavigate('car'),
+      };
+    }
+    return {
+      label: 'Garagem 2.5D',
+      title: `Personalize a pintura do ${team.carModel}`,
+      meta: `Nº ${playerLivery.carNumber} · ${team.shortName}`,
+      actionLabel: 'Abrir Garagem',
+      onClick: () => onNavigate('garage'),
+    };
+  }, [
+    state.pendingRegulationSummary,
+    state.rival,
+    state.player.xp,
+    state.resourcePoints,
+    state.activeRegulation,
+    state.tier,
+    hasSkillUpgrade,
+    hasRdUpgrade,
+    team.carModel,
+    team.shortName,
+    playerLivery.carNumber,
+    onNavigate,
+  ]);
+
+  const badgeLabel = isSeasonComplete
+    ? 'FINAL'
+    : isSprintNext
+      ? 'SPRINT'
+      : isRainLikely
+        ? 'CHUVA'
+        : 'AO VIVO';
 
   return (
-    <div className="w-full max-w-[1440px] mx-auto px-3 sm:px-6 pb-4 sm:pb-8">
-      {/* 3-step progressive tutorial banner respecting settings.showTutorial */}
-      {showTutorial && state.tutorialStep > 0 && state.tutorialStep <= 3 && (
-        <motion.div
-          initial={{ opacity: 0, y: -8 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="mb-3 sm:mb-4 px-4 py-3 rounded-xl bg-[#141823] border border-white/15 flex flex-wrap items-center justify-between gap-3"
+    <div className="w-full pb-8 lg:pb-12">
+      {/* ==================== CINEMATIC HERO + RIGHT SIDE PANEL (>=1024px) ==================== */}
+      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_320px] xl:grid-cols-[minmax(0,1fr)_356px] w-full">
+        {/* MAIN FULL-BLEED HERO (62–70vh) */}
+        <section
+          aria-label={formatEventAriaLabel(state.tier)}
+          className="relative w-full min-h-[64vh] lg:min-h-[66vh] lg:max-h-[760px] flex flex-col justify-between overflow-hidden bg-[#08090C]"
         >
-          <div className="flex items-center gap-2.5 text-sm text-slate-200 min-w-0 flex-1">
-            <Sparkles className="w-4 h-4 shrink-0" style={{ color: team.primaryColor }} />
-            <span>
-              <strong>Passo {state.tutorialStep}/3:</strong>{' '}
-              {state.tutorialStep === 1
-                ? 'Toque em Correr fim de semana para disputar sua primeira corrida.'
-                : state.tutorialStep === 2
-                  ? 'Acesse P&D para desenvolver uma atualização no carro.'
-                  : 'Abra Habilidades e invista seu XP acumulado em um atributo.'}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onDismissTutorial}
-            className="min-h-[44px] px-4 rounded-lg bg-white/10 hover:bg-white/20 active:scale-[0.97] text-xs font-semibold text-white cursor-pointer"
+          {/* Background hero photo with slow Ken Burns + 0.3x scroll parallax */}
+          <div
+            ref={photoParallaxRef}
+            className={`absolute inset-0 will-change-transform pointer-events-none ${motionAllowed ? 'apex-fade-in' : ''}`}
           >
-            Ocultar guia
-          </button>
-        </motion.div>
-      )}
-
-      {state.lastDeclineNote && state.round === 0 && (
-        <div className="mb-3 sm:mb-4 px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-sm text-amber-200">
-          <strong>Condição Física ({state.player.age} anos):</strong> {state.lastDeclineNote}
-        </div>
-      )}
-
-      {state.activeRegulation && state.tier === 'F1' && (
-        <div className="mb-3 sm:mb-4 px-4 py-2.5 rounded-xl bg-white/[0.04] border border-white/15 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-200">
-          <span>
-            <strong className="text-white">Regulamento {state.activeRegulation.year}:</strong>{' '}
-            {state.activeRegulation.title}
-          </span>
-          <span className="font-mono-num text-emerald-300 font-semibold">
-            {state.activeRegulation.effectLine}
-          </span>
-        </div>
-      )}
-
-      {/* ==================== MOBILE LAYOUT (< 1024px) ====================
-          Exact order:
-          1) Próximo GP + botão "Correr fim de semana" visível sem rolar
-          2) Posição no campeonato e pontos
-          3) Carro (máx 220px)
-          4) Estatísticas (máximo 4 cards)
-      */}
-      <div className="lg:hidden flex flex-col gap-3.5">
-        {/* 1) HERO CARD: Próximo GP + CTA principal acima da dobra */}
-        <section className="apex-hero-card p-4 relative overflow-hidden">
-          <div className="apex-checkered-bar h-1.5 -mx-4 -mt-4 mb-3 opacity-60" />
-          <div className="flex items-center justify-between gap-3 mb-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <TeamBadge team={team} size="md" />
-              <div className="min-w-0">
-                <span className="text-xs font-semibold text-slate-400 block truncate">
-                  {isSeasonComplete
-                    ? `Fim da Temporada · ${TIER_CONFIG[state.tier].label}`
-                    : `Etapa ${state.round + 1} de ${state.calendar.length} · ${team.shortName}${isSprintNext ? ' · SPRINT' : ''}`}
-                </span>
-                <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white truncate leading-tight">
-                  {isSeasonComplete
-                    ? 'Cerimônia de Fim de Temporada'
-                    : `${nextCircuit?.flag ?? '🏁'} ${nextCircuit?.gpName ?? 'Grande Prêmio'}`}
-                </h1>
-              </div>
-            </div>
-          </div>
-
-          {nextCircuit && !isSeasonComplete && (
-            <p className="text-sm text-slate-300 mb-3">
-              {nextCircuit.name} · {getRaceLaps(nextCircuit, state.tier)} voltas · Chuva{' '}
-              {Math.round(nextCircuit.rainChance * 100)}%
-            </p>
-          )}
-
-          <button
-            type="button"
-            onClick={onStartRaceWeekend}
-            className="w-full min-h-[48px] px-5 py-3 rounded-lg text-white font-bold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg active:scale-[0.97] active:opacity-90 transition-transform cursor-pointer"
-            style={{
-              backgroundColor: team.primaryColor,
-              boxShadow: `0 10px 24px ${team.primaryColor}45`,
-            }}
-          >
-            <Play className="w-4 h-4 fill-current" />
-            {isSeasonComplete ? 'Fechar Temporada' : 'Correr fim de semana'}
-          </button>
-        </section>
-
-        {/* 2) Posição no campeonato e pontos */}
-        <section className="apex-card p-4">
-          <div className="flex items-center justify-between gap-2 mb-2">
-            <div>
-              <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold block">
-                Campeonato {TIER_CONFIG[state.tier].label} · {state.year}
-              </span>
-              <span className="text-xs text-slate-300">
-                {team.carModel} · Nota {team.carRating}
-              </span>
-            </div>
-            <span className="text-xs font-mono-num text-slate-400">{state.seasonResults.length} GPs</span>
-          </div>
-
-          <div className="flex items-baseline justify-between gap-3 mb-2.5">
-            <div className="font-display text-4xl font-extrabold text-white">
-              <CountUpNumber value={playerRank} suffix="º Lugar" animationsEnabled={animationsEnabled} />
-            </div>
-            <div className="font-display text-2xl font-bold" style={{ color: team.primaryColor }}>
-              <CountUpNumber value={playerPts} suffix=" pts" animationsEnabled={animationsEnabled} />
-            </div>
-          </div>
-
-          <MiniBarChart
-            values={pointsPerRace}
-            maxVal={26}
-            accentColor={team.primaryColor}
-            labels={state.seasonResults.map((r) => r.gpName)}
-            height={34}
-            animationsEnabled={animationsEnabled}
-          />
-        </section>
-
-        {/* 3) Carro (altura máxima 220px no mobile) */}
-        <section className="apex-card p-2">
-          <CarCenterpiece
-            team={team}
-            driverNumber={playerLivery.carNumber}
-            driverSurname={playerLivery.driverSurname}
-            livery={playerLivery}
-            helmet={state.player.helmet}
-            animationsEnabled={animationsEnabled}
-            onInspectPart={handleInspectPart}
-          />
-          <button
-            type="button"
-            onClick={() => onNavigate('garage')}
-            className="mt-2 w-full min-h-[44px] px-4 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] active:scale-[0.98] border border-white/10 text-xs font-semibold text-white flex items-center justify-center gap-2 cursor-pointer"
-          >
-            <Palette className="w-4 h-4" style={{ color: playerLivery.primaryColor }} />
-            Abrir Garagem 2.5D &amp; Pintura
-          </button>
-        </section>
-
-        {/* 4) Estatísticas (máximo 4 cards no mobile) */}
-        <section className="grid grid-cols-2 gap-3" aria-label="Resumo da temporada">
-          <div className="apex-card p-3.5">
-            <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold block">Vitórias</span>
-            <span className="font-display text-3xl font-extrabold text-white mt-1 block">
-              <CountUpNumber value={wins.length} animationsEnabled={animationsEnabled} />
-            </span>
-            <span className="text-xs text-slate-400 mt-0.5 block">
-              {wins.length > 0 ? `Última: ${wins[wins.length - 1].gpName}` : 'Em busca da 1ª'}
-            </span>
-          </div>
-
-          <div className="apex-card p-3.5">
-            <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold block">Pódios / Poles</span>
-            <span className="font-display text-3xl font-extrabold text-white mt-1 block tabular-nums">
-              {podiumsCount} / {polesCount}
-            </span>
-            <span className="text-xs text-slate-400 mt-0.5 block">Voltas rápidas: {fastestCount}</span>
-          </div>
-
-          <div className="apex-card p-3.5">
-            <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold block">
-              #{state.player.number} {state.player.surname}
-            </span>
-            <span className="font-mono-num text-base font-bold text-emerald-400 mt-1 block">
-              {formatMoneyK(perRaceSalary)}
-            </span>
-            <span className="text-xs text-slate-400 mt-0.5 block">Salário por corrida</span>
-          </div>
-
-          <div className="apex-card p-3.5">
-            <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold block">Forma & Rival</span>
-            <span className="font-mono-num text-2xl font-extrabold text-white mt-1 block">
-              {state.player.stats.formaFisica}%
-            </span>
-            <span className="text-xs text-slate-400 mt-0.5 block truncate">
-              {state.rival ? `Rival: ${state.rival.name.split(' ').pop()}` : `Moral ${state.player.stats.moral}%`}
-            </span>
-          </div>
-        </section>
-
-        {/* Quick Navigation to P&D, Habilidades & Detalhes completos */}
-        <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={() => onNavigate('rd')}
-            className="min-h-[48px] px-3.5 py-2.5 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-between text-left active:scale-[0.97] active:opacity-85 cursor-pointer"
-          >
-            <div>
-              <span className="text-xs text-slate-400 block">P&amp;D do Carro</span>
-              <span className="text-sm font-bold text-white font-mono-num">{state.resourcePoints} PR</span>
-            </div>
-            <Wrench className="w-4 h-4 text-slate-300 shrink-0" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('skills')}
-            className="min-h-[48px] px-3.5 py-2.5 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-between text-left active:scale-[0.97] active:opacity-85 cursor-pointer"
-          >
-            <div>
-              <span className="text-xs text-slate-400 block">Habilidades</span>
-              <span className="text-sm font-bold text-white font-mono-num">{state.player.xp} XP</span>
-            </div>
-            <ChevronRight className="w-4 h-4 text-slate-300 shrink-0" />
-          </button>
-        </div>
-
-        {/* Popularidade & Patrocinador Pessoal (Mobile) */}
-        <section className="apex-card p-4 space-y-3">
-          <div>
-            <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
-              <span className="uppercase tracking-wider text-slate-400 font-semibold">Popularidade</span>
-              <span className="font-bold" style={{ color: popInfo.color }}>
-                {popInfo.title} · <span className="font-mono-num text-white">{popValue}/100</span>
-              </span>
-            </div>
-            <div className="h-2 rounded-full bg-white/10 overflow-hidden">
-              <div
-                className="h-full rounded-full transition-all duration-300"
-                style={{ width: `${popValue}%`, backgroundColor: popInfo.color }}
-              />
-            </div>
-          </div>
-          {sponsor && (
-            <div className="pt-2.5 border-t border-white/10 flex items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true" className="shrink-0">
-                  <rect width="32" height="32" rx="8" fill={sponsor.color} />
-                  <text x="16" y="21" textAnchor="middle" fill="#08090C" fontSize="13" fontWeight="900" fontFamily="Barlow Condensed, sans-serif">
-                    {sponsor.initials}
-                  </text>
-                </svg>
-                <div className="min-w-0">
-                  <div className="text-sm font-bold text-white truncate">{sponsor.name}</div>
-                  <div className="text-xs text-slate-400 truncate">{sponsor.goalLabel}</div>
-                </div>
-              </div>
-              <span className="text-xs font-semibold text-emerald-300 shrink-0">Patrocinador</span>
-            </div>
-          )}
-        </section>
-
-        {canAcademy && (
-          <button
-            type="button"
-            onClick={() => onNavigate('academy')}
-            className="min-h-[44px] w-full px-4 py-2.5 rounded-lg bg-white/[0.04] border border-white/10 text-sm font-semibold text-white flex items-center justify-between active:scale-[0.97] active:opacity-85 cursor-pointer"
-          >
-            <span className="flex items-center gap-2">
-              <GraduationCap className="w-4 h-4 shrink-0" style={{ color: team.primaryColor }} />
-              {state.protege?.status === 'ativo'
-                ? `Academia: ${state.protege.name} (${state.protege.tier})`
-                : 'Academia Júnior (F2+)'}
-            </span>
-            <ChevronRight className="w-4 h-4 text-slate-400" />
-          </button>
-        )}
-
-        <button
-          type="button"
-          onClick={() => onNavigate('news')}
-          className="min-h-[44px] w-full px-4 py-2.5 rounded-lg bg-white/[0.03] border border-white/10 text-sm font-semibold text-slate-200 flex items-center justify-between active:scale-[0.97] active:opacity-85 cursor-pointer"
-        >
-          <span>Ver perfil completo, traços e notícias</span>
-          <ChevronRight className="w-4 h-4 text-slate-400" />
-        </button>
-      </div>
-
-      {/* ==================== DESKTOP 3-COLUMN LAYOUT (>= 1024px) ==================== */}
-      <div className="hidden lg:grid lg:grid-cols-12 gap-5 items-stretch">
-        {/* ==================== LEFT COLUMN ==================== */}
-        <motion.div
-          initial={{ opacity: 0, x: -16 }}
-          animate={{ opacity: 1, x: 0 }}
-          transition={{ duration: 0.35 }}
-          className="lg:col-span-3 flex flex-col gap-3.5"
-        >
-          {/* (a) Team Card */}
-          <div className="apex-card p-5">
-            <div className="flex items-center gap-3.5">
-              <TeamBadge team={team} size="lg" />
-              <div className="min-w-0">
-                <p className="text-xs uppercase tracking-wider text-slate-400 font-semibold">
-                  {TIER_CONFIG[state.tier].label} · Temporada {state.year}
-                </p>
-                <h2 className="font-display text-2xl font-bold text-white truncate">{team.name}</h2>
-                <p className="text-xs font-semibold truncate" style={{ color: team.primaryColor }}>
-                  {team.carModel} · Nota {team.carRating}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* (b) Two Driver Number Cards */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="apex-card p-4">
-              <div
-                className="font-display text-4xl font-extrabold leading-none"
-                style={{ color: team.primaryColor }}
-              >
-                {state.player.number}
-              </div>
-              <div className="mt-2 flex items-center justify-between gap-1">
-                <span className="text-sm font-semibold text-white truncate">{state.player.surname}</span>
-                <span className="text-base">{state.player.flag}</span>
-              </div>
-              <p className="text-xs text-slate-400 mt-0.5">{state.player.role}</p>
-              <p className="text-xs text-emerald-400 mt-1 font-mono-num">
-                Salário/corrida: {formatMoneyK(perRaceSalary)}
-              </p>
-            </div>
-
-            <div className="apex-card p-4">
-              <div className="font-display text-4xl font-extrabold leading-none text-slate-300">
-                {teammate?.number ?? '--'}
-              </div>
-              <div className="mt-2 flex items-center justify-between gap-1">
-                <span className="text-sm font-semibold text-slate-200 truncate">
-                  {teammate?.surname ?? 'Reserva'}
-                </span>
-                <span className="text-base">{teammate?.flag ?? '🏁'}</span>
-              </div>
-              <p className="text-xs text-slate-400 mt-0.5">Companheiro</p>
-            </div>
-          </div>
-
-          {/* (c) Posição Card + Points Mini Bar Chart */}
-          <div className="apex-card p-5">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold">Posição</span>
-              <span className="text-xs text-slate-400">{state.seasonResults.length} corridas</span>
-            </div>
-            <div className="flex items-baseline justify-between gap-3 mb-3">
-              <div className="font-display text-4xl font-extrabold text-white">
-                <CountUpNumber value={playerRank} suffix="º" animationsEnabled={animationsEnabled} />
-              </div>
-              <div className="font-display text-2xl font-bold" style={{ color: team.primaryColor }}>
-                <CountUpNumber value={playerPts} suffix=" pts" animationsEnabled={animationsEnabled} />
-              </div>
-            </div>
-            <MiniBarChart
-              values={pointsPerRace}
-              maxVal={26}
-              accentColor={team.primaryColor}
-              labels={state.seasonResults.map((r) => r.gpName)}
-              height={40}
-              animationsEnabled={animationsEnabled}
+            <img
+              src={heroBackdrop}
+              alt=""
+              aria-hidden="true"
+              className={`w-full h-full object-cover object-center ${motionAllowed ? 'animate-ken-burns' : ''}`}
             />
           </div>
 
-          {/* (d) Vitórias with tiny track outlines */}
-          <div className="apex-card p-5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold">Vitórias</span>
-              <span className="font-display text-3xl font-extrabold text-white">
-                <CountUpNumber value={wins.length} animationsEnabled={animationsEnabled} />
-              </span>
-            </div>
-            {wins.length > 0 ? (
-              <div className="mt-3 flex flex-wrap gap-2">
-                {wins.map((w) => {
-                  const circ = CIRCUITS.find((c) => c.id === w.circuitId);
-                  return (
-                    <div
-                      key={w.round}
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.04] border border-white/10"
-                      title={w.gpName}
-                    >
-                      {circ && (
-                        <svg viewBox="0 0 400 260" className="w-7 h-5">
-                          <path
-                            d={circ.svgPath}
-                            fill="none"
-                            stroke={team.primaryColor}
-                            strokeWidth="22"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      )}
-                      <span className="text-xs font-medium text-slate-200">{circ?.city ?? w.gpName}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="mt-3 flex items-center justify-between gap-2 text-xs text-slate-400">
-                <span className="flex items-center gap-1.5">
-                  <Trophy className="w-4 h-4 shrink-0 text-slate-400" />
-                  Nenhuma vitória ainda.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('calendar')}
-                  className="text-xs font-semibold text-white underline-offset-2 hover:underline cursor-pointer"
-                >
-                  Ver calendário
-                </button>
-              </div>
-            )}
-          </div>
+          {/* Directional dark overlays: stronger on left and bottom */}
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              background:
+                'linear-gradient(90deg, rgba(8,9,12,0.94) 0%, rgba(8,9,12,0.78) 38%, rgba(8,9,12,0.32) 72%, rgba(8,9,12,0.42) 100%)',
+            }}
+          />
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              background:
+                'linear-gradient(180deg, rgba(8,9,12,0.42) 0%, rgba(8,9,12,0.08) 42%, rgba(8,9,12,0.82) 86%, #08090C 100%)',
+            }}
+          />
+          {/* Subtle ambient team glow behind car */}
+          <div
+            aria-hidden="true"
+            className="absolute right-[-6%] top-[18%] w-[56%] h-[58%] rounded-full blur-3xl opacity-25 pointer-events-none"
+            style={{
+              background: `radial-gradient(circle, ${playerLivery.primaryColor} 0%, transparent 70%)`,
+            }}
+          />
 
-          {/* (e) Pódios & Poles + (f) Voltas mais rápidas */}
-          <div className="grid grid-cols-3 gap-3">
-            <div className="apex-card p-4">
-              <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold block">Pódios</span>
-              <span className="font-display text-3xl font-extrabold text-white mt-1 block">
-                <CountUpNumber value={podiumsCount} animationsEnabled={animationsEnabled} />
-              </span>
-            </div>
-            <div className="apex-card p-4">
-              <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold block">Poles</span>
-              <span className="font-display text-3xl font-extrabold text-white mt-1 block">
-                <CountUpNumber value={polesCount} animationsEnabled={animationsEnabled} />
-              </span>
-            </div>
-            <div className="apex-card p-4">
-              <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold block">Volta Ráp.</span>
-              <span className="font-display text-3xl font-extrabold text-purple-400 mt-1 block">
-                <CountUpNumber value={fastestCount} animationsEnabled={animationsEnabled} />
-              </span>
-            </div>
-          </div>
-        </motion.div>
-
-        {/* ==================== CENTER STAGE (HERO CARD) ==================== */}
-        <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.4, delay: 0.05 }}
-          className="lg:col-span-6 flex flex-col gap-4"
-        >
-          <div className="apex-hero-card p-5 flex-1 flex flex-col justify-between relative overflow-hidden">
-            <div className="apex-checkered-bar h-2 -mx-5 -mt-5 mb-3 opacity-60" />
-            <div className="flex flex-wrap items-center justify-between gap-3 z-10">
-              <div>
-                <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold">
-                  {isSeasonComplete
-                    ? 'Temporada Concluída'
-                    : `Etapa ${state.round + 1} de ${state.calendar.length}${isSprintNext ? ' · Fim de Semana Sprint' : ''}`}
-                </span>
-                <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-white">
-                  {isSeasonComplete
-                    ? 'Cerimônia de Fim de Temporada'
-                    : `${nextCircuit?.flag ?? '🏁'} ${nextCircuit?.gpName ?? 'Grande Prêmio'}`}
-                </h1>
-                {nextCircuit && !isSeasonComplete && (
-                  <p className="text-sm text-slate-400">
-                    {nextCircuit.name} · {getRaceLaps(nextCircuit, state.tier)} voltas · Pneu: {nextCircuit.tyreWear} · Chuva{' '}
-                    {Math.round(nextCircuit.rainChance * 100)}%
-                  </p>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={onStartRaceWeekend}
-                className="min-h-[48px] px-6 py-3 rounded-lg text-white font-semibold text-sm flex items-center gap-2 shadow-lg transition-transform hover:scale-[1.02] active:scale-[0.97] active:opacity-90 cursor-pointer"
-                style={{
-                  backgroundColor: team.primaryColor,
-                  boxShadow: `0 10px 28px ${team.primaryColor}55`,
-                }}
-              >
-                <Play className="w-4 h-4 fill-current" />
-                {isSeasonComplete ? 'Fechar Temporada' : 'Correr fim de semana'}
-              </button>
-            </div>
-
+          {/* Player's 2.5D SVG vehicle enlarged & positioned cleanly above leaderboard (0.6x scroll parallax) */}
+          <div
+            ref={carParallaxRef}
+            className={`z-0 absolute will-change-transform pointer-events-none opacity-95 ${
+              state.tier === 'KART'
+                ? 'right-[-8%] sm:right-[-4%] lg:right-[-2%] xl:right-[2%] bottom-[154px] sm:bottom-[152px] lg:bottom-[142px] w-[72%] sm:w-[56%] lg:w-[48%] max-w-[520px]'
+                : 'right-[-20%] sm:right-[-14%] lg:right-[-12%] xl:right-[-8%] bottom-[148px] sm:bottom-[146px] lg:bottom-[136px] w-[98%] sm:w-[78%] lg:w-[70%] max-w-[780px]'
+            } ${motionAllowed ? 'apex-car-in' : ''}`}
+          >
             <CarCenterpiece
               team={team}
               driverNumber={playerLivery.carNumber}
               driverSurname={playerLivery.driverSurname}
               livery={playerLivery}
               helmet={state.player.helmet}
-              animationsEnabled={animationsEnabled}
-              onInspectPart={handleInspectPart}
+              tier={state.tier}
+              animationsEnabled={false}
+              heroMode
             />
+          </div>
 
-            {/* Quick action shortcuts & Rival bar */}
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-3 border-t border-white/10 z-10">
-              <button
-                type="button"
-                onClick={() => onNavigate('garage')}
-                className="min-h-[48px] p-3 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] active:scale-[0.97] border border-white/10 flex items-center justify-between text-left cursor-pointer transition-colors"
-              >
-                <div>
-                  <span className="text-xs text-slate-400 block">Garagem 2.5D</span>
-                  <span className="text-sm font-bold text-white">Pintura</span>
-                </div>
-                <Palette className="w-4 h-4" style={{ color: playerLivery.primaryColor }} />
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('rd')}
-                className="min-h-[48px] p-3 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] active:scale-[0.97] border border-white/10 flex items-center justify-between text-left cursor-pointer transition-colors"
-              >
-                <div>
-                  <span className="text-xs text-slate-400 block">P&amp;D do Carro</span>
-                  <span className="text-sm font-bold text-white font-mono-num">{state.resourcePoints} PR</span>
-                </div>
-                <Wrench className="w-4 h-4 text-slate-400" />
-              </button>
+          {/* Left-aligned title stack (1x scroll parallax) */}
+          <div className="relative z-10 flex-1 flex flex-col justify-center px-5 sm:px-8 lg:px-12 xl:px-16 pt-12 sm:pt-16 pb-6 lg:pb-8 max-w-2xl">
+            <div
+              ref={textParallaxRef}
+              className={`will-change-transform ${motionAllowed ? 'apex-slide-up' : ''}`}
+            >
+              {/* Meta row: single subtle GP badge + thin context */}
+              <div className="flex items-center gap-3 mb-3.5 text-xs">
+                <span
+                  className="px-2 py-0.5 font-mono-num font-medium tracking-wider rounded-sm"
+                  style={{
+                    backgroundColor: isRainLikely ? 'rgba(255,255,255,0.16)' : team.primaryColor,
+                    color: isRainLikely ? '#FFFFFF' : getContrastText(team.primaryColor),
+                  }}
+                >
+                  {badgeLabel}
+                </span>
+                <span className="text-slate-300 font-light tracking-wide">
+                  {TIER_CONFIG[state.tier].label} {state.year}
+                  {!isSeasonComplete && ` · Etapa ${state.round + 1}/${state.calendar.length}`}
+                </span>
+              </div>
 
-              <button
-                type="button"
-                onClick={() => onNavigate('skills')}
-                className="min-h-[48px] p-3 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] active:scale-[0.97] border border-white/10 flex items-center justify-between text-left cursor-pointer transition-colors"
-              >
-                <div>
-                  <span className="text-xs text-slate-400 block">XP do Piloto</span>
-                  <span className="text-sm font-bold text-white font-mono-num">{state.player.xp} XP</span>
-                </div>
-                <ChevronRight className="w-4 h-4 text-slate-400" />
-              </button>
+              {/* Large thin Event Title (44-56px, weight 500) */}
+              <h1 className="apex-screen-title text-white">
+                {eventTitle}
+              </h1>
 
-              <div className="p-3 rounded-lg bg-white/[0.03] border border-white/10 flex items-center justify-between">
-                <div className="min-w-0">
-                  <span className="text-xs text-slate-400 block">Rival Principal</span>
-                  <span className="text-sm font-bold text-white truncate block">
-                    {state.rival ? `${state.rival.name.split(' ').pop()} (${state.rival.intensity}%)` : 'Nenhum'}
+              {/* Thin context line synced with race weather forecast */}
+              <p className="mt-3 text-sm sm:text-base font-light text-slate-300/95 leading-relaxed">
+                {isSeasonComplete
+                  ? `${team.name} · ${playerPts} pts na classificação final`
+                  : `${nextCircuit?.name ?? ''} · ${raceLaps} voltas · ${weekendForecast ? weekendForecast.headline : `${rainPct}% chuva`} · ${estimatedTemp}°C`}
+              </p>
+
+              {/* Live contract objective always visible */}
+              {!isSeasonComplete && (
+                <div className="mt-3.5 inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-white/95 bg-black/45 backdrop-blur-md border border-white/[0.12] rounded-lg px-3 py-1.5">
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${onTarget ? 'bg-emerald-400' : 'bg-red-400'}`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Meta: Top {targetPosition} no campeonato — você está em {playerRank}º,{' '}
+                    {racesRemaining === 1
+                      ? 'falta 1 etapa'
+                      : `faltam ${racesRemaining} etapas`}
                   </span>
                 </div>
-                <Flame className="w-4 h-4 shrink-0" style={{ color: team.primaryColor }} />
+              )}
+
+              {/* Primary CTA + quiet simulate & Garage link */}
+              <div className="mt-7 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={onStartRaceWeekend}
+                  className="min-h-[50px] px-7 py-3 rounded-lg font-medium text-sm sm:text-base flex items-center gap-2.5 active:scale-[0.98] hover:brightness-110 transition-all cursor-pointer shadow-2xl"
+                  style={{
+                    backgroundColor: team.primaryColor,
+                    color: getContrastText(team.primaryColor),
+                    boxShadow: `0 12px 32px ${team.primaryColor}48`,
+                  }}
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>{isSeasonComplete ? 'Fechar Temporada' : 'Correr fim de semana'}</span>
+                </button>
+
+                {!isSeasonComplete && onSimulateRace && (
+                  <button
+                    type="button"
+                    onClick={onSimulateRace}
+                    className="min-h-[50px] px-5 py-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] backdrop-blur-md text-white font-light text-sm sm:text-base flex items-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    Simular corrida
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => onNavigate('garage')}
+                  className="min-h-[44px] px-2 text-sm font-light text-slate-300 hover:text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Palette className="w-4 h-4" style={{ color: playerLivery.primaryColor }} />
+                  <span>Garagem 2.5D</span>
+                  <ChevronRight className="w-3.5 h-3.5 opacity-70" />
+                </button>
               </div>
             </div>
           </div>
 
-          {/* Driver Stats Ribbon with Tooltips (non-clickable static cells: no hover) */}
-          <div className="apex-card p-4 space-y-3">
-            <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2">
-              {(
-                [
-                  ['reputacao', 'Reputação', `${state.player.stats.reputacao}`],
-                  ['fama', 'Fama', `${state.player.stats.fama}`],
-                  ['popularidade', 'Popular.', `${popValue}`],
-                  ['moral', 'Moral', `${state.player.stats.moral}%`],
-                  ['confiancaEngenheiro', 'Engenheiro', `${state.player.stats.confiancaEngenheiro}%`],
-                  ['relacaoEquipe', 'Equipe', `${state.player.stats.relacaoEquipe}%`],
-                  ['formaFisica', 'Físico', `${state.player.stats.formaFisica}%`],
-                  ['foco', 'Foco', `${state.player.stats.foco}%`],
-                  ['fas', 'Fãs', `${(state.player.stats.fas / 1000).toFixed(1)}k`],
-                ] as const
-              ).map(([key, label, val]) => (
-                <div
-                  key={key}
-                  className="p-2 rounded-lg bg-white/[0.025] text-center"
-                  title={STAT_TOOLTIPS[key]}
-                >
-                  <div className="flex items-center justify-center gap-1 text-xs text-slate-400">
-                    <span className="truncate">{label}</span>
-                    <Info className="w-3 h-3 opacity-60 shrink-0" />
-                  </div>
-                  <div className="font-mono-num text-sm font-bold text-white mt-0.5">{val}</div>
-                </div>
-              ))}
+          {/* Frosted-glass Leaderboard strip at base of hero (z-20 above car/kart) */}
+          <div
+            className={`relative z-20 apex-glass-strip border-t border-white/[0.08] px-5 sm:px-8 lg:px-12 xl:px-16 py-3 ${
+              motionAllowed ? 'apex-slide-up' : ''
+            }`}
+          >
+            <div className="flex items-center justify-between gap-4 mb-1.5">
+              <span className="text-xs text-slate-400 font-medium">Campeonato de Pilotos</span>
+              <button
+                type="button"
+                onClick={() => onNavigate('standings')}
+                className="text-xs text-slate-300 hover:text-white inline-flex items-center gap-1 transition-colors cursor-pointer"
+              >
+                <span>Tabela</span>
+                <ArrowRight className="w-3 h-3" />
+              </button>
             </div>
 
-            {/* Popularity Title & Progress Bar + Personal Sponsor */}
-            <div className="pt-2.5 border-t border-white/10 grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
-              <div>
-                <div className="flex items-center justify-between text-xs mb-1">
-                  <span className="uppercase tracking-wider text-slate-400 font-semibold">
-                    Popularidade · <strong style={{ color: popInfo.color }}>{popInfo.title}</strong>
-                  </span>
-                  <span className="font-mono-num font-bold text-white">{popValue}/100</span>
-                </div>
-                <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-1">
+              {leaderboardRows.map(({ entry, rank, isGapRow }) => {
+                const isPlayer = entry.driver.id === state.player.id;
+                const dTeam = state.teams.find((t) => t.id === entry.driver.teamId);
+                const gap = leaderPts - entry.points;
+                return (
                   <div
-                    className="h-full rounded-full transition-all duration-300"
-                    style={{ width: `${popValue}%`, backgroundColor: popInfo.color }}
-                  />
-                </div>
-              </div>
+                    key={entry.driver.id}
+                    className={`flex items-center justify-between gap-2.5 py-1.5 ${
+                      isGapRow ? 'sm:border-l sm:border-white/[0.12] sm:pl-4' : ''
+                    } ${isPlayer ? 'text-white' : 'text-slate-300'}`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="font-mono-num text-xs w-5 shrink-0"
+                        style={isPlayer ? { color: team.primaryColor } : undefined}
+                      >
+                        {String(rank).padStart(2, '0')}
+                      </span>
+                      <span
+                        className="w-1.5 h-3.5 rounded-full shrink-0"
+                        style={{ backgroundColor: dTeam?.primaryColor ?? '#64748B' }}
+                        aria-hidden="true"
+                      />
+                      <span className={`text-sm truncate ${isPlayer ? 'font-medium text-white' : 'font-light'}`}>
+                        {entry.driver.surname}
+                      </span>
+                    </div>
+                    <span className="font-mono-num text-sm shrink-0 tabular-nums">
+                      <span className={isPlayer ? 'text-white font-medium' : 'text-slate-200'}>
+                        {entry.points}
+                      </span>
+                      <span className="text-xs text-slate-400 ml-1.5">
+                        {rank === 1 ? 'LÍD' : `-${gap}`}
+                      </span>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
 
-              {sponsor ? (
-                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white/[0.04] border border-white/10">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true" className="shrink-0">
-                      <rect width="32" height="32" rx="8" fill={sponsor.color} />
-                      <text x="16" y="21" textAnchor="middle" fill="#08090C" fontSize="13" fontWeight="900" fontFamily="Barlow Condensed, sans-serif">
-                        {sponsor.initials}
-                      </text>
-                    </svg>
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-white truncate">{sponsor.name}</div>
-                      <div className="text-xs text-slate-400 truncate">{sponsor.goalLabel}</div>
+        {/* RIGHT-HAND SIDE PANEL (>=1024px) / GLASS CHIPS STRIP (<1024px) */}
+        <aside
+          aria-label="Dados do circuito e líder do campeonato"
+          className="bg-[#0B0D12] lg:border-l border-t lg:border-t-0 border-white/[0.08] flex flex-col justify-between"
+        >
+          {/* Circuit Map + Data Chips */}
+          <div className="p-5 sm:p-6 lg:p-7 flex-1 flex flex-col justify-between gap-5">
+            {nextCircuit && !isSeasonComplete ? (
+              <>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="text-xs text-slate-400 block">Circuito</span>
+                    <div className="font-display text-2xl font-medium text-white leading-tight mt-0.5">
+                      {nextCircuit.city}
+                    </div>
+                    <div className="text-xs text-slate-400 mt-0.5">
+                      {nextCircuit.trackType} · Pneu {nextCircuit.tyreWear.toLowerCase()}
                     </div>
                   </div>
-                  <span className="text-xs font-mono-num text-emerald-300 font-semibold shrink-0">
-                    {formatMoneyK(state.personalSponsor!.annualPayK)}
-                  </span>
+                  <span className="text-xl shrink-0" aria-hidden="true">{nextCircuit.flag}</span>
                 </div>
-              ) : (
-                <div className="text-xs text-slate-400 px-3 py-2 rounded-lg bg-white/[0.02] border border-white/5">
-                  Patrocinador pessoal: desbloqueia com popularidade ≥ 50 na F3+.
+
+                {/* Mini SVG Track Map */}
+                <div className="w-full h-[126px] lg:h-[154px] flex items-center justify-center rounded-lg bg-white/[0.025] px-4 py-3">
+                  <svg
+                    viewBox="0 0 400 260"
+                    className="w-full h-full overflow-visible"
+                    aria-label={`Traçado de ${nextCircuit.name}`}
+                  >
+                    <path
+                      d={nextCircuit.svgPath}
+                      fill="none"
+                      stroke="rgba(255,255,255,0.12)"
+                      strokeWidth="12"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                    />
+                    <path
+                      d={nextCircuit.svgPath}
+                      fill="none"
+                      stroke={team.primaryColor}
+                      strokeWidth="3.5"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                </div>
+
+                {/* Glass Chips Strip */}
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="apex-glass-chip rounded-lg px-3 py-2.5">
+                    <div className="flex items-center gap-1 text-xs text-slate-400">
+                      <Compass className="w-3.5 h-3.5 shrink-0" />
+                      <span>Ext.</span>
+                    </div>
+                    <div className="font-mono-num text-sm font-medium text-white mt-1">
+                      {nextCircuit.lengthKm.toFixed(2)} km
+                    </div>
+                  </div>
+
+                  <div className="apex-glass-chip rounded-lg px-3 py-2.5">
+                    <div className="flex items-center gap-1 text-xs text-slate-400">
+                      <CloudRain className="w-3.5 h-3.5 shrink-0" />
+                      <span>Chuva</span>
+                    </div>
+                    <div className="font-mono-num text-sm font-medium text-white mt-1">
+                      {rainPct}%
+                    </div>
+                  </div>
+
+                  <div className="apex-glass-chip rounded-lg px-3 py-2.5">
+                    <div className="flex items-center gap-1 text-xs text-slate-400">
+                      <Thermometer className="w-3.5 h-3.5 shrink-0" />
+                      <span>Temp.</span>
+                    </div>
+                    <div className="font-mono-num text-sm font-medium text-white mt-1">
+                      {estimatedTemp}°C
+                    </div>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="py-6">
+                <span className="text-xs text-slate-400 block">Temporada {state.year}</span>
+                <div className="font-display text-3xl font-medium text-white mt-1">
+                  Calendário concluído
+                </div>
+                <p className="text-sm font-light text-slate-400 mt-2">
+                  Avance para a cerimônia de encerramento e negocie o contrato da próxima temporada.
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Championship Leader Card in their team color with large number */}
+          {leader && (
+            <button
+              type="button"
+              onClick={() => onNavigate('standings')}
+              className="w-full p-5 sm:p-6 lg:p-7 text-left flex items-end justify-between gap-4 hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer"
+              style={{
+                backgroundColor: leaderTeam.primaryColor,
+                color: leaderTextColor,
+              }}
+            >
+              <div className="min-w-0">
+                <span className="text-xs opacity-80 block">
+                  Líder do campeonato
+                </span>
+                <div className="font-display text-3xl font-medium leading-none mt-1 truncate">
+                  {leader.driver.name}
+                </div>
+                <div className="text-xs opacity-85 mt-1.5 truncate">
+                  {leaderTeam.shortName} · <span className="font-mono-num">{leader.points} pts</span>
+                </div>
+              </div>
+              <div className="font-display text-6xl lg:text-7xl font-light leading-[0.82] tabular-nums shrink-0 opacity-95">
+                #{leader.driver.number}
+              </div>
+            </button>
+          )}
+        </aside>
+      </div>
+
+      {/* ==================== BELOW HERO: MAX 2 FLAT-LINE BLOCKS ==================== */}
+      <div className="px-5 sm:px-8 lg:px-12 xl:px-16 pt-8 lg:pt-10 max-w-[1440px]">
+        {state.lastDeclineNote && state.round === 0 && (
+          <div className="mb-6 pb-4 border-b border-white/[0.08] text-sm text-slate-200">
+            <span className="text-white font-medium">Condição física ({state.player.age} anos):</span>{' '}
+            <span className="font-light text-slate-300">{state.lastDeclineNote}</span>
+          </div>
+        )}
+
+        <div className="apex-hairline-list">
+          {/* Block 1: Próxima decisão */}
+          <button
+            type="button"
+            onClick={nextDecision.onClick}
+            className="w-full py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left group cursor-pointer"
+          >
+            <div className="flex items-start sm:items-center gap-4 min-w-0">
+              <span className="w-9 h-9 rounded-lg bg-white/[0.045] flex items-center justify-center shrink-0 text-slate-200">
+                {hasSkillUpgrade ? (
+                  <Zap className="w-4 h-4" style={{ color: team.primaryColor }} />
+                ) : hasRdUpgrade ? (
+                  <Wrench className="w-4 h-4" style={{ color: team.primaryColor }} />
+                ) : (
+                  <Palette className="w-4 h-4" style={{ color: playerLivery.primaryColor }} />
+                )}
+              </span>
+              <div className="min-w-0">
+                <span className="text-xs text-slate-400 block">{nextDecision.label}</span>
+                <div className="text-base sm:text-lg font-medium text-white truncate">
+                  {nextDecision.title}
+                </div>
+                <div className="text-sm font-light text-slate-400 truncate mt-0.5">
+                  {nextDecision.meta}
+                </div>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1.5 text-sm text-slate-200 group-hover:text-white shrink-0 pl-13 sm:pl-0">
+              <span>{nextDecision.actionLabel}</span>
+              <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-1" />
+            </span>
+          </button>
+
+          {/* Block 2: Resumo da temporada */}
+          <div className="py-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex flex-wrap items-baseline gap-x-8 gap-y-3">
+              <div>
+                <span className="text-xs text-slate-400 block">Sua posição</span>
+                <span className="font-display text-3xl font-medium text-white tabular-nums">
+                  {playerRank}º
+                </span>
+                <span className="font-mono-num text-sm text-slate-400 ml-2">
+                  {playerPts} pts
+                </span>
+              </div>
+
+              <div>
+                <span className="text-xs text-slate-400 block">Vitórias / Pódios / Poles</span>
+                <span className="font-mono-num text-base font-medium text-white tabular-nums">
+                  {wins} / {podiums} / {poles}
+                </span>
+              </div>
+
+              <div>
+                <span className="text-xs text-slate-400 block">Popularidade</span>
+                <span className="text-sm font-medium text-white">
+                  {popInfo.title}
+                </span>
+                <span className="font-mono-num text-sm text-slate-400 ml-1.5">
+                  {popValue}
+                </span>
+              </div>
+
+              {state.rival && (
+                <div>
+                  <span className="text-xs text-slate-400 block">Duelo com rival</span>
+                  <span className="text-sm font-medium text-white">
+                    {state.rival.name.split(' ').pop()}
+                  </span>
+                  <span className="font-mono-num text-sm text-slate-400 ml-1.5">
+                    {state.rival.playerWinsH2H}–{state.rival.rivalWinsH2H}
+                  </span>
                 </div>
               )}
             </div>
-          </div>
-        </motion.div>
 
-        {/* ==================== RIGHT COLUMN ==================== */}
-        <motion.div
-          initial={{ opacity: 0, x: 16 }}
-          animate={{ opacity: 1, x: 0 }}
-          transition={{ duration: 0.35 }}
-          className="lg:col-span-3 flex flex-col gap-3.5"
-        >
-          {/* Base da Equipe */}
-          <div className="apex-card p-5">
-            <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold">Base da Equipe</span>
-            <div className="mt-1.5 flex items-center justify-between">
-              <div>
-                <h3 className="font-display text-2xl font-bold text-white">{team.baseCity}</h3>
-                <p className="text-xs text-slate-400">{team.baseCountry}</p>
-              </div>
-              <span className="text-3xl">{team.baseFlag}</span>
-            </div>
-          </div>
-
-          {/* Motor & Chassi */}
-          <div className="apex-card p-5 space-y-3">
-            <div>
-              <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold">Motor</span>
-              <p className="text-sm font-semibold text-white mt-0.5">{team.engine}</p>
-            </div>
-            <div className="pt-3 border-t border-white/10">
-              <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold">Chassi</span>
-              <p className="text-sm font-semibold text-white mt-0.5">{team.chassis}</p>
-            </div>
-          </div>
-
-          {/* Ranking Card with two animated bar charts */}
-          <div className="apex-card p-5 space-y-4">
-            <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold block">Ranking</span>
-
-            <div>
-              <div className="flex items-center justify-between text-xs mb-1.5">
-                <span className="text-slate-300">Média no Grid</span>
-                <span className="font-mono-num font-bold text-white">
-                  {avgGrid > 0 ? `P${avgGrid}` : '--'}
-                </span>
-              </div>
-              <MiniBarChart
-                values={gridHistory}
-                maxVal={22}
-                accentColor={team.primaryColor}
-                labels={state.seasonResults.map((r) => `${r.gpName} (Grid P${r.gridPos})`)}
-                height={34}
-                animationsEnabled={animationsEnabled}
-              />
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between text-xs mb-1.5">
-                <span className="text-slate-300">Média na Chegada</span>
-                <span className="font-mono-num font-bold text-white">
-                  {avgFinish > 0 ? `P${avgFinish}` : '--'}
-                </span>
-              </div>
-              <MiniBarChart
-                values={finishHistory}
-                maxVal={22}
-                accentColor="#FFFFFF"
-                labels={state.seasonResults.map((r) => `${r.gpName} (Chegada P${r.finishPos})`)}
-                height={34}
-                animationsEnabled={animationsEnabled}
-              />
-            </div>
-          </div>
-
-          {/* Posição no campeonato por ano strip */}
-          <div className="apex-card p-5">
-            <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold block mb-3">
-              Posição no Campeonato por Ano
-            </span>
-            <div className="grid grid-cols-4 gap-2">
-              {(state.careerHistory.length > 0
-                ? state.careerHistory.slice(-4).map((h) => ({ year: h.year, pos: h.position, color: h.teamColor }))
-                : team.pastPositions.slice(-4).map((pos, idx) => ({
-                    year: state.year - (4 - idx),
-                    pos,
-                    color: team.primaryColor,
-                  }))
-              ).map((item) => (
-                <div
-                  key={item.year}
-                  className="p-2.5 rounded-lg bg-white/[0.04] border border-white/10 text-center"
-                >
-                  <span className="text-xs text-slate-400 block font-mono-num">{item.year}</span>
-                  <span className="font-display text-xl font-extrabold block mt-0.5" style={{ color: item.color }}>
-                    {item.pos}º
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Traits strip */}
-          <div className="apex-card p-4">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold">Traços Ativos</span>
-              <Flag className="w-3.5 h-3.5 text-slate-400" />
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {state.player.traits.map((tr) => (
-                <span key={tr} className="text-xs font-medium text-slate-200 bg-white/[0.06] px-2.5 py-1 rounded-lg">
-                  {tr}
-                </span>
-              ))}
-            </div>
-          </div>
-
-          {canAcademy && (
             <button
               type="button"
-              onClick={() => onNavigate('academy')}
-              className="apex-card p-4 w-full text-left flex items-center justify-between gap-2 hover:border-white/25 active:scale-[0.98] transition-all cursor-pointer"
+              onClick={() => onNavigate('career')}
+              className="inline-flex items-center gap-1.5 text-sm text-slate-300 hover:text-white transition-colors cursor-pointer shrink-0 self-start lg:self-auto"
             >
-              <div className="min-w-0">
-                <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold block">
-                  Academia Júnior
-                </span>
-                <span className="text-sm font-bold text-white truncate block mt-0.5">
-                  {state.protege?.status === 'ativo'
-                    ? `${state.protege.flag} ${state.protege.name} (${state.protege.tier})`
-                    : 'Apadrinhar promessa'}
-                </span>
-              </div>
-              <GraduationCap className="w-5 h-5 shrink-0" style={{ color: team.primaryColor }} />
+              <span>Detalhes da carreira</span>
+              <ArrowRight className="w-4 h-4" />
             </button>
-          )}
-        </motion.div>
+          </div>
+        </div>
       </div>
     </div>
   );

@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, Share2, Sparkles } from 'lucide-react';
 import { resolvePlayerLivery } from '../data/livery';
-import { resolvePlayerLivery } from '../data/livery';
 import { RaceCarState } from '../engine/raceEngine';
 import { CareerState, CircuitData, HelmetConfig, RaceWeekendResult } from '../types/game';
 import { HelmetSVG } from './HelmetSVG';
@@ -35,8 +34,8 @@ function deriveHelmet(color: string, idx: number): HelmetConfig {
 }
 
 const TrophySVG: React.FC<{ pos: number; size?: number }> = ({ pos, size = 56 }) => {
-  const primary = pos === 1 ? '#FACC15' : pos === 2 ? '#E2E8F0' : '#FB923C';
-  const shade = pos === 1 ? '#CA8A04' : pos === 2 ? '#94A3B8' : '#C2410C';
+  const primary = pos === 1 ? '#FFFFFF' : pos === 2 ? '#E2E8F0' : '#94A3B8';
+  const shade = pos === 1 ? '#CBD5E1' : pos === 2 ? '#94A3B8' : '#64748B';
   return (
     <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden="true">
       <defs>
@@ -92,8 +91,6 @@ export const PodiumCeremony: React.FC<PodiumCeremonyProps> = ({
   );
   const playerLivery = playerTeam ? resolvePlayerLivery(state.player, playerTeam) : null;
   const cardAccent = playerLivery?.primaryColor ?? accentColor;
-  const playerLivery = playerTeam ? resolvePlayerLivery(state.player, playerTeam) : null;
-  const cardAccent = playerLivery?.primaryColor ?? accentColor;
 
   // Respect both game setting and OS prefers-reduced-motion
   useEffect(() => {
@@ -110,7 +107,7 @@ export const PodiumCeremony: React.FC<PodiumCeremonyProps> = ({
     canvas.width = canvas.offsetWidth;
     canvas.height = canvas.offsetHeight;
 
-    const colors = [accentColor, '#FACC15', '#FFFFFF', '#38BDF8', '#FB923C'];
+    const colors = [accentColor, '#FFFFFF', '#E2E8F0', '#10B981', '#94A3B8'];
     const pieces = Array.from({ length: 70 }, () => ({
       x: Math.random() * canvas.width,
       y: Math.random() * -canvas.height,
@@ -258,7 +255,7 @@ export const PodiumCeremony: React.FC<PodiumCeremonyProps> = ({
       }
 
       // Position Hero
-      ctx.fillStyle = result.finishPos === 1 ? '#FACC15' : '#FFFFFF';
+      ctx.fillStyle = result.finishPos === 1 ? cardAccent : '#FFFFFF';
       ctx.font = '900 132px system-ui, sans-serif';
       ctx.fillText(`P${result.finishPos}`, 76, 250);
 
@@ -325,7 +322,7 @@ export const PodiumCeremony: React.FC<PodiumCeremonyProps> = ({
   };
 
   return (
-    <div className="apex-hero-card p-5 sm:p-8 relative overflow-hidden">
+    <div className="apex-card p-5 sm:p-8 relative overflow-hidden">
       <canvas
         ref={confettiRef}
         className="absolute inset-0 w-full h-full pointer-events-none z-0"
@@ -335,7 +332,7 @@ export const PodiumCeremony: React.FC<PodiumCeremonyProps> = ({
         <div className="text-center mb-6">
           <span
             className="text-xs font-bold uppercase tracking-widest"
-            style={{ color: result.finishPos === 1 ? '#FACC15' : accentColor }}
+            style={{ color: accentColor }}
           >
             Cerimônia de Pódio · {state.tier} {state.year}
           </span>
@@ -353,7 +350,7 @@ export const PodiumCeremony: React.FC<PodiumCeremonyProps> = ({
         <div className="grid grid-cols-3 gap-2 sm:gap-4 items-end max-w-2xl mx-auto mb-7 pt-2">
           {podiumEntries.map((p) => {
             const stepHeight = p.pos === 1 ? 'min-h-[155px] sm:min-h-[185px]' : p.pos === 2 ? 'min-h-[120px] sm:min-h-[145px]' : 'min-h-[95px] sm:min-h-[115px]';
-            const borderCls = p.pos === 1 ? 'border-amber-400/50' : p.pos === 2 ? 'border-slate-300/35' : 'border-orange-400/35';
+            const borderCls = p.pos === 1 ? 'border-white/20' : p.pos === 2 ? 'border-slate-300/35' : 'border-white/20';
             return (
               <div key={p.driverId} className="flex flex-col items-center">
                 <div className="mb-2 flex flex-col items-center">

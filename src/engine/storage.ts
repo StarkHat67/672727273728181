@@ -1,8 +1,11 @@
 import { CareerState, GameSettings, Tier } from '../types/game';
+import { enrichDriverAIProfile } from './driverAI';
 
-export const CURRENT_SAVE_VERSION = 2;
+export const CURRENT_SAVE_VERSION = 3;
 
 const SLOTS_KEY = 'f1_apex_save_slots_v1';
+const SLOT_KEY_PREFIX = 'f1_apex_slot_v1_';
+const SLOT_META_KEY = 'f1_apex_slot_meta_v1';
 const ACTIVE_SLOT_KEY = 'f1_apex_active_slot_v1';
 const SETTINGS_KEY = 'f1_apex_settings_v1';
 
@@ -19,10 +22,69 @@ export interface SaveSlotMeta {
   updatedAt: number;
 }
 
+function buildSlotMeta(s: CareerState): SaveSlotMeta {
+  const team = s.teams.find((t) => t.drivers.includes(s.player.id));
+  return {
+    slotId: s.saveSlotId,
+    label: s.saveSlotId === 'ironman' ? 'Modo Ironman' : `Slot ${s.saveSlotId.replace('slot_', '')}`,
+    driverName: s.player.name,
+    year: s.year,
+    tier: s.tier,
+    teamName: team?.shortName ?? 'Sem Equipe',
+    ironman: Boolean(s.ironman),
+    updatedAt: s.updatedAt || Date.now(),
+  };
+}
+
+function readSlotMetaIndex(): Record<string, SaveSlotMeta> {
+  try {
+    const raw = localStorage.getItem(SLOT_META_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, SaveSlotMeta>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSlotMetaIndex(meta: Record<string, SaveSlotMeta>) {
+  try {
+    localStorage.setItem(SLOT_META_KEY, JSON.stringify(meta));
+  } catch {
+    // ignore quota error on index
+  }
+}
+
+function migrateLegacyBulkSlotsOnce() {
+  try {
+    const rawLegacy = localStorage.getItem(SLOTS_KEY);
+    if (!rawLegacy) return;
+    const parsed = JSON.parse(rawLegacy) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return;
+    const meta = readSlotMetaIndex();
+    let migratedAny = false;
+    Object.entries(parsed).forEach(([slotId, val]) => {
+      const slotKey = `${SLOT_KEY_PREFIX}${slotId}`;
+      if (!localStorage.getItem(slotKey) && isValidCareerState(val)) {
+        const clean = migrateCareerState({ ...val, saveSlotId: slotId });
+        localStorage.setItem(slotKey, JSON.stringify(clean));
+        meta[slotId] = buildSlotMeta(clean);
+        migratedAny = true;
+      }
+    });
+    if (migratedAny) {
+      writeSlotMetaIndex(meta);
+    }
+    // Keep legacy key untouched if a test or old reader checks it; remove only when index is populated
+  } catch {
+    // ignore corrupted legacy payload
+  }
+}
+
 export const DEFAULT_SETTINGS: GameSettings = {
-  raceSpeed: 1,
+  raceSpeed: 2,
   animationsEnabled: true,
-  soundEnabled: false,
+  soundEnabled: true,
   language: 'pt-BR',
   showTutorial: true,
 };
@@ -63,6 +125,40 @@ export function migrateCareerState(state: CareerState): CareerState {
       })
     : [];
 
+  const prevVersion = typeof state.saveVersion === 'number' ? state.saveVersion : 1;
+  const legacyStats = state.player.stats as unknown as Record<string, unknown>;
+  const rawPop =
+    typeof state.player.stats.popularidade === 'number' && Number.isFinite(state.player.stats.popularidade)
+      ? state.player.stats.popularidade
+      : undefined;
+  const rawFama =
+    typeof state.player.stats.fama === 'number' && Number.isFinite(state.player.stats.fama)
+      ? state.player.stats.fama
+      : 0;
+  const rawFas =
+    typeof legacyStats.fas === 'number' && Number.isFinite(legacyStats.fas)
+      ? (legacyStats.fas as number)
+      : 0;
+  // Convert legacy fans scale into 0-100 smoothly (e.g. 500k fans ~ 75 pop, 1M ~ 95 pop)
+  const fansScore = rawFas > 0 ? Math.min(100, Math.round(Math.log10(rawFas + 1) * 16.5 - 24)) : 0;
+  const unifiedPop =
+    prevVersion < 3 || rawPop === undefined
+      ? Math.max(
+          0,
+          Math.min(
+            100,
+            Math.round(
+              rawPop !== undefined
+                ? rawPop * 0.55 + Math.max(rawFama, fansScore) * 0.45
+                : Math.max(30, rawFama * 0.7 + fansScore * 0.3)
+            )
+          )
+        )
+      : Math.max(0, Math.min(100, Math.round(rawPop)));
+
+  const { fas: _removedLegacyFas, ...cleanStats } = legacyStats;
+  void _removedLegacyFas;
+
   return {
     ...state,
     saveVersion: CURRENT_SAVE_VERSION,
@@ -84,11 +180,9 @@ export function migrateCareerState(state: CareerState): CareerState {
           ? state.player.livery
           : undefined,
       stats: {
-        ...state.player.stats,
-        popularidade:
-          typeof state.player.stats.popularidade === 'number' && Number.isFinite(state.player.stats.popularidade)
-            ? Math.max(0, Math.min(100, state.player.stats.popularidade))
-            : 30,
+        ...(cleanStats as unknown as typeof state.player.stats),
+        popularidade: unifiedPop,
+        fama: unifiedPop,
         relacaoEquipe:
           typeof state.player.stats.relacaoEquipe === 'number' && Number.isFinite(state.player.stats.relacaoEquipe)
             ? Math.max(0, Math.min(100, state.player.stats.relacaoEquipe))
@@ -98,9 +192,16 @@ export function migrateCareerState(state: CareerState): CareerState {
     exclusiveUpgrades: state.exclusiveUpgrades ?? {},
     contractTargetPosition: state.contractTargetPosition ?? 8,
     contractWinBonus: state.contractWinBonus ?? Math.round((state.player.salary ?? 0) * 0.03),
+    contractHasExitClause:
+      typeof state.contractHasExitClause === 'boolean' ? state.contractHasExitClause : undefined,
     extraTrainingRoundKey: state.extraTrainingRoundKey,
     hasPersonalPhysio: Boolean(state.hasPersonalPhysio),
     hasPersonalEngineer: Boolean(state.hasPersonalEngineer),
+    personalStaffAuto:
+      typeof state.personalStaffAuto === 'boolean'
+        ? state.personalStaffAuto
+        : Boolean(state.hasPersonalPhysio && state.hasPersonalEngineer),
+    seenHints: state.seenHints && typeof state.seenHints === 'object' ? state.seenHints : {},
     lastDeclineNote: state.lastDeclineNote,
     flags: state.flags ?? {},
     flagTriggers: state.flagTriggers && typeof state.flagTriggers === 'object' ? state.flagTriggers : {},
@@ -130,6 +231,7 @@ export function migrateCareerState(state: CareerState): CareerState {
     protege: state.protege ?? null,
     activeRegulation: state.activeRegulation ?? null,
     pendingRegulationSummary: state.pendingRegulationSummary ?? null,
+    pendingTierDebut: state.pendingTierDebut ?? null,
     teammateRel:
       typeof state.teammateRel === 'number' && Number.isFinite(state.teammateRel)
         ? Math.max(0, Math.min(100, state.teammateRel))
@@ -143,28 +245,43 @@ export function migrateCareerState(state: CareerState): CareerState {
     ownerLastLedger: state.ownerLastLedger ?? null,
     ownerSeasonHistory: Array.isArray(state.ownerSeasonHistory) ? state.ownerSeasonHistory : [],
     careerHistory: Array.isArray(state.careerHistory) ? state.careerHistory : [],
-    sprintCircuitIds: Array.isArray(state.sprintCircuitIds)
-      ? state.sprintCircuitIds
-      : state.tier === 'F1' && Array.isArray(state.calendar) && state.calendar.length >= 6
-        ? (() => {
-            const offset = Math.abs((state.year ?? 2025) - 2025) * 3;
-            const out: string[] = [];
-            for (let i = 0; i < 6; i++) {
-              const idx = (offset + Math.floor((i * state.calendar.length) / 6)) % state.calendar.length;
-              const id = state.calendar[idx];
-              if (id && !out.includes(id)) out.push(id);
-            }
-            return out;
-          })()
-        : [],
+    sprintCircuitIds: (() => {
+      const cal = Array.isArray(state.calendar) ? state.calendar : [];
+      if (state.tier !== 'F1') {
+        return Array.isArray(state.sprintCircuitIds) ? Array.from(new Set(state.sprintCircuitIds)) : [];
+      }
+      const existing = Array.isArray(state.sprintCircuitIds)
+        ? Array.from(new Set(state.sprintCircuitIds)).filter((id) => cal.length === 0 || cal.includes(id))
+        : [];
+      if (existing.length === 6 || cal.length < 6) {
+        return existing;
+      }
+      const offset = Math.abs((state.year ?? 2025) - 2025) * 3;
+      const out: string[] = [];
+      const count = Math.min(6, cal.length);
+      for (let i = 0; i < count; i++) {
+        let idx = (offset + Math.floor((i * cal.length) / count)) % cal.length;
+        while (out.includes(cal[idx])) {
+          idx = (idx + 1) % cal.length;
+        }
+        out.push(cal[idx]);
+      }
+      return out;
+    })(),
     seasonResults: migratedResults,
+    simulatedRaces:
+      typeof state.simulatedRaces === 'number' && Number.isFinite(state.simulatedRaces)
+        ? Math.max(0, Math.round(state.simulatedRaces))
+        : 0,
     driverPoints: state.driverPoints ?? {},
     teamPoints: state.teamPoints ?? {},
-    drivers: state.drivers.map((d) => ({
-      ...d,
-      isFreeAgent: Boolean(d.isFreeAgent),
-      retired: Boolean(d.retired),
-    })),
+    drivers: Array.isArray(state.drivers)
+      ? state.drivers.map((d) => ({
+          ...enrichDriverAIProfile(d),
+          isFreeAgent: Boolean(d.isFreeAgent),
+          retired: Boolean(d.retired),
+        }))
+      : [],
   };
 }
 
@@ -188,14 +305,19 @@ export function saveSettings(settings: GameSettings) {
 
 export function listSaveSlots(): Record<string, CareerState> {
   try {
-    const raw = localStorage.getItem(SLOTS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object') return {};
+    migrateLegacyBulkSlotsOnce();
+    const meta = readSlotMetaIndex();
     const clean: Record<string, CareerState> = {};
-    Object.entries(parsed).forEach(([slotId, val]) => {
-      if (isValidCareerState(val)) {
-        clean[slotId] = migrateCareerState(val);
+    Object.keys(meta).forEach((slotId) => {
+      const raw = localStorage.getItem(`${SLOT_KEY_PREFIX}${slotId}`);
+      if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (isValidCareerState(parsed)) {
+          clean[slotId] = migrateCareerState(parsed);
+        }
+      } catch {
+        // skip corrupted single slot
       }
     });
     return clean;
@@ -205,44 +327,72 @@ export function listSaveSlots(): Record<string, CareerState> {
 }
 
 export function listSaveMeta(): SaveSlotMeta[] {
+  migrateLegacyBulkSlotsOnce();
+  const meta = readSlotMetaIndex();
+  // Recover any orphaned per-slot entry if meta index write failed earlier due to quota
+  let recovered = false;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(SLOT_KEY_PREFIX)) continue;
+      const slotId = k.slice(SLOT_KEY_PREFIX.length);
+      if (!slotId || meta[slotId]) continue;
+      const raw = localStorage.getItem(k);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as unknown;
+      if (isValidCareerState(parsed)) {
+        const clean = migrateCareerState({ ...parsed, saveSlotId: slotId });
+        meta[slotId] = buildSlotMeta(clean);
+        recovered = true;
+      }
+    }
+    if (recovered) writeSlotMetaIndex(meta);
+  } catch {
+    // ignore storage enumeration errors
+  }
+  const items = Object.values(meta);
+  if (items.length > 0) {
+    return items.sort((a, b) => b.updatedAt - a.updatedAt);
+  }
   const all = listSaveSlots();
   return Object.values(all)
-    .map((s) => {
-      const team = s.teams.find((t) => t.drivers.includes(s.player.id));
-      return {
-        slotId: s.saveSlotId,
-        label: s.saveSlotId === 'ironman' ? 'Modo Ironman' : `Slot ${s.saveSlotId.replace('slot_', '')}`,
-        driverName: s.player.name,
-        year: s.year,
-        tier: s.tier,
-        teamName: team?.shortName ?? 'Sem Equipe',
-        ironman: Boolean(s.ironman),
-        updatedAt: s.updatedAt || Date.now(),
-      };
-    })
+    .map(buildSlotMeta)
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
+/**
+ * Writes ONLY the active career slot + its lightweight metadata index entry.
+ * Never JSON-parses or migrates other slots on save.
+ */
 export function saveCareerState(state: CareerState): { ok: boolean; error?: string } {
-  const all = listSaveSlots();
-  const compact = migrateCareerState({
+  const now = Date.now();
+  const slotId = state.saveSlotId;
+  const compact: CareerState = {
     ...state,
-    updatedAt: Date.now(),
-  });
-  all[compact.saveSlotId] = compact;
+    saveVersion: CURRENT_SAVE_VERSION,
+    updatedAt: now,
+  };
+  const slotKey = `${SLOT_KEY_PREFIX}${slotId}`;
   try {
-    localStorage.setItem(SLOTS_KEY, JSON.stringify(all));
-    localStorage.setItem(ACTIVE_SLOT_KEY, compact.saveSlotId);
+    localStorage.setItem(slotKey, JSON.stringify(compact));
+    localStorage.setItem(ACTIVE_SLOT_KEY, slotId);
+    const meta = readSlotMetaIndex();
+    meta[slotId] = buildSlotMeta(compact);
+    writeSlotMetaIndex(meta);
     return { ok: true };
   } catch {
     // Retry trimming newsFeed length if quota tight
     try {
-      all[compact.saveSlotId] = {
+      const trimmed: CareerState = {
         ...compact,
         newsFeed: compact.newsFeed.slice(0, 15),
+        socialFeed: (compact.socialFeed ?? []).slice(0, 25),
       };
-      localStorage.setItem(SLOTS_KEY, JSON.stringify(all));
-      localStorage.setItem(ACTIVE_SLOT_KEY, compact.saveSlotId);
+      localStorage.setItem(slotKey, JSON.stringify(trimmed));
+      localStorage.setItem(ACTIVE_SLOT_KEY, slotId);
+      const meta = readSlotMetaIndex();
+      meta[slotId] = buildSlotMeta(trimmed);
+      writeSlotMetaIndex(meta);
       return { ok: true };
     } catch {
       return {
@@ -255,15 +405,23 @@ export function saveCareerState(state: CareerState): { ok: boolean; error?: stri
 
 export function loadCareerState(slotId?: string): CareerState | null {
   try {
-    const all = listSaveSlots();
+    migrateLegacyBulkSlotsOnce();
     const targetId = slotId || localStorage.getItem(ACTIVE_SLOT_KEY) || '';
-    if (targetId && all[targetId]) {
-      return all[targetId];
+    if (targetId) {
+      const raw = localStorage.getItem(`${SLOT_KEY_PREFIX}${targetId}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (isValidCareerState(parsed)) {
+          return migrateCareerState(parsed);
+        }
+      }
     }
-    const entries = Object.values(all);
-    if (entries.length === 0) return null;
-    entries.sort((a, b) => b.updatedAt - a.updatedAt);
-    return entries[0];
+    const metaList = listSaveMeta();
+    if (metaList.length === 0) return null;
+    const rawNewest = localStorage.getItem(`${SLOT_KEY_PREFIX}${metaList[0].slotId}`);
+    if (!rawNewest) return null;
+    const parsedNewest = JSON.parse(rawNewest) as unknown;
+    return isValidCareerState(parsedNewest) ? migrateCareerState(parsedNewest) : null;
   } catch {
     return null;
   }
@@ -271,9 +429,21 @@ export function loadCareerState(slotId?: string): CareerState | null {
 
 export function deleteSaveSlot(slotId: string) {
   try {
-    const all = listSaveSlots();
-    delete all[slotId];
-    localStorage.setItem(SLOTS_KEY, JSON.stringify(all));
+    localStorage.removeItem(`${SLOT_KEY_PREFIX}${slotId}`);
+    const meta = readSlotMetaIndex();
+    if (meta[slotId]) {
+      delete meta[slotId];
+      writeSlotMetaIndex(meta);
+    }
+    // Also clean legacy bulk container if present so deleted slots don't resurrect
+    const rawLegacy = localStorage.getItem(SLOTS_KEY);
+    if (rawLegacy) {
+      const parsed = JSON.parse(rawLegacy) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && slotId in parsed) {
+        delete parsed[slotId];
+        localStorage.setItem(SLOTS_KEY, JSON.stringify(parsed));
+      }
+    }
     if (localStorage.getItem(ACTIVE_SLOT_KEY) === slotId) {
       localStorage.removeItem(ACTIVE_SLOT_KEY);
     }
@@ -304,13 +474,14 @@ export function importSaveJSON(
       };
     }
 
-    const existing = listSaveSlots();
+    migrateLegacyBulkSlotsOnce();
+    const existingMeta = readSlotMetaIndex();
     const migrated = migrateCareerState(parsed);
 
     let targetSlotId =
       migrated.saveSlotId && migrated.saveSlotId !== 'ironman' ? migrated.saveSlotId : 'slot_1';
-    if (existing[targetSlotId] || targetSlotId === 'ironman') {
-      const freePreset = ['slot_1', 'slot_2', 'slot_3'].find((id) => !existing[id]);
+    if (existingMeta[targetSlotId] || targetSlotId === 'ironman') {
+      const freePreset = ['slot_1', 'slot_2', 'slot_3'].find((id) => !existingMeta[id]);
       targetSlotId = freePreset ?? `slot_imp_${Date.now()}`;
     }
 
@@ -329,3 +500,72 @@ export function importSaveJSON(
     return { ok: false, error: 'Arquivo JSON malformado ou ilegível.' };
   }
 }
+
+const WEEKEND_KEY_PREFIX = 'f1_apex_weekend_v1_';
+
+export interface WeekendSnapshot {
+  slotId: string;
+  year: number;
+  round: number;
+  circuitId: string;
+  updatedAt: number;
+  data: Record<string, unknown>;
+}
+
+export function saveWeekendSnapshot(
+  slotId: string,
+  year: number,
+  round: number,
+  circuitId: string,
+  data: Record<string, unknown>
+) {
+  try {
+    const snap: WeekendSnapshot = {
+      slotId,
+      year,
+      round,
+      circuitId,
+      updatedAt: Date.now(),
+      data,
+    };
+    localStorage.setItem(`${WEEKEND_KEY_PREFIX}${slotId}`, JSON.stringify(snap));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function loadWeekendSnapshot(
+  slotId: string,
+  year: number,
+  round: number,
+  circuitId: string
+): Record<string, unknown> | null {
+  try {
+    const raw = localStorage.getItem(`${WEEKEND_KEY_PREFIX}${slotId}`);
+    if (!raw) return null;
+    const snap = JSON.parse(raw) as Partial<WeekendSnapshot>;
+    if (
+      snap &&
+      snap.slotId === slotId &&
+      snap.year === year &&
+      snap.round === round &&
+      snap.circuitId === circuitId &&
+      snap.data &&
+      typeof snap.data === 'object'
+    ) {
+      return snap.data;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearWeekendSnapshot(slotId: string) {
+  try {
+    localStorage.removeItem(`${WEEKEND_KEY_PREFIX}${slotId}`);
+  } catch {
+    // ignore
+  }
+}
+

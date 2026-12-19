@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
 import {
   AlertTriangle,
   BatteryCharging,
@@ -17,6 +16,8 @@ import {
   Sun,
   Timer,
   Trophy,
+  Volume2,
+  VolumeX,
   Wrench,
   Zap,
 } from 'lucide-react';
@@ -24,19 +25,25 @@ import { TIER_CONFIG } from '../data/teams';
 import {
   createInitialRaceGrid,
   finalizeRaceResults,
+  formatGapToLeader,
   formatLapTime,
   generateWeatherForecast,
+  getAutoPitStrategySummary,
   getRaceLaps,
+  getSetupDirectionalHints,
   getSetupFeedback,
   getSprintLaps,
   OvertakeDuel,
   QualiEntry,
   RaceCarState,
+  RaceToastPrompt,
   RadioPrompt,
+  simulateFullRaceFair,
   simulateQualifying,
   simulateSingleLap,
   simulateSprintQuick,
 } from '../engine/raceEngine';
+import { formatDamageAreaLabel, getIdealTyreTempRange, getInitialTrackRubber } from '../engine/racePhysics';
 import {
   evaluateTeamSwapOrder,
   getDriverStandings,
@@ -45,8 +52,11 @@ import {
   mulberry32,
   SPRINT_POINTS,
 } from '../engine/careerEngine';
-import { pickEngineerRadioLine } from '../data/paddockImmersion';
+import { pickEngineerRadioLine, shouldTriggerPressConference } from '../data/paddockImmersion';
 import { soundFX } from '../engine/sound';
+import { clearWeekendSnapshot, loadWeekendSnapshot, saveWeekendSnapshot } from '../engine/storage';
+import { formatEventTitle, getTierFeatures, getWeekendInitialWeather, getWeekendWeatherSeed } from '../engine/tierFeatures';
+import { getTrackPathCache, interpolateTrackPoint } from '../engine/trackGeometry';
 import {
   CareerState,
   CarSetup,
@@ -68,7 +78,11 @@ interface RaceWeekendViewProps {
   state: CareerState;
   circuit: CircuitData;
   initialSpeed: 1 | 2 | 4;
+  openSimulateConfirm?: boolean;
   animationsEnabled?: boolean;
+  soundEnabled?: boolean;
+  onToggleSound?: () => void;
+  onMarkHintSeen?: (hint: 'pit' | 'duel' | 'ers' | 'setup') => void;
   onComplete: (params: {
     result: RaceWeekendResult;
     finalOrder: RaceCarState[];
@@ -87,13 +101,11 @@ interface RaceWeekendViewProps {
 }
 
 type WeekendStage =
-  | 'PRACTICE'
-  | 'QUALI_CHOICE'
-  | 'QUALI_RUN'
+  | 'QUALI_SETUP'
+  | 'QUALI_RESULT'
   | 'SPRINT_RESULTS'
   | 'LIGHTS_OUT'
   | 'RACE'
-  | 'PODIUM'
   | 'RESULTS'
   | 'PRESS';
 
@@ -108,57 +120,87 @@ const COMPOUND_META: Record<TireCompound, { short: string; label: string; color:
 const WEATHER_LABEL: Record<WeatherCondition, { text: string; icon: React.ReactNode }> = {
   SECO: { text: 'Pista Seca', icon: <Sun className="w-4 h-4 text-slate-200" /> },
   GAROA: { text: 'Garoa Leve', icon: <CloudRain className="w-4 h-4 text-emerald-400" /> },
-  CHUVA_FORTE: { text: 'Chuva Forte', icon: <CloudRain className="w-4 h-4 text-sky-400" /> },
-  SECANDO: { text: 'Trilho Secando', icon: <Sun className="w-4 h-4 text-sky-300" /> },
+  CHUVA_FORTE: { text: 'Chuva Forte', icon: <CloudRain className="w-4 h-4 text-slate-200" /> },
+  SECANDO: { text: 'Trilho Secando', icon: <Sun className="w-4 h-4 text-slate-200" /> },
 };
 
 export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
   state,
   circuit,
   initialSpeed,
+  openSimulateConfirm = false,
   animationsEnabled = true,
+  soundEnabled = true,
+  onToggleSound,
+  onMarkHintSeen,
   onComplete,
   onCancel,
 }) => {
   const team = getPlayerTeam(state);
-  const sprintWeekend = isSprintWeekend(state, circuit.id);
+  const tierFeat = getTierFeatures(state.tier);
+  const sprintWeekend = tierFeat.hasSprint && isSprintWeekend(state, circuit.id);
   const mainTotalLaps = getRaceLaps(circuit, state.tier);
   const sprintTotalLaps = getSprintLaps(circuit, state.tier);
+  const eventTitle = formatEventTitle(circuit, state.tier);
   const rngRef = useRef(mulberry32(state.seed + state.year * 541 + state.round * 89));
 
-  const [stage, setStage] = useState<WeekendStage>('PRACTICE');
-  const [practiceChoice, setPracticeChoice] = useState<'SETUP' | 'PNEUS' | 'QUALI' | null>(null);
-  const [practiceBonus, setPracticeBonus] = useState({ pace: 0, quali: 0, tyre: 0 });
+  const [stage, setStage] = useState<WeekendStage>('QUALI_SETUP');
+  const [practiceChoice, setPracticeChoice] = useState<'SETUP' | 'PNEUS' | 'QUALI'>('SETUP');
+  const [practiceBonus, setPracticeBonus] = useState({ pace: 0.07, quali: 0, tyre: 0 });
+  const [showSetupDrawer, setShowSetupDrawer] = useState(false);
+
+  // Single-screen Quali controls
+  const [qualiRisk, setQualiRisk] = useState<'SEGURO' | 'ARRISCADO'>('SEGURO');
+  const [releaseTiming, setReleaseTiming] = useState<'INICIO' | 'LIMPA' | 'FINAL'>('LIMPA');
+  const [qualiRevealPct, setQualiRevealPct] = useState(100);
 
   // Car setup (3 sliders) & Parc Ferme lock after Quali
   const [carSetup, setCarSetup] = useState<CarSetup>({ wing: 50, suspension: 50, brake: 50 });
   const [setupFeedback, setSetupFeedback] = useState<Record<keyof CarSetup, SetupFeedback> | null>(null);
+  const [setupDirections, setSetupDirections] = useState<Partial<Record<keyof CarSetup, string>>>({});
   const [setupTestCount, setSetupTestCount] = useState(0);
   const [setupLocked, setSetupLocked] = useState(false);
+
+  // Shared deterministic forecast matching DashboardHome (Hub === Quali === Race)
+  const [forecast] = useState<WeatherForecast>(() => {
+    const wSeed = getWeekendWeatherSeed(state.seed, state.year, state.round, circuit.id);
+    return generateWeatherForecast(
+      circuit,
+      mainTotalLaps,
+      getWeekendInitialWeather(circuit, wSeed),
+      wSeed
+    );
+  });
+  const [mainWeather] = useState<WeatherCondition>(forecast.initialWeather);
+  const [sprintWeather] = useState<WeatherCondition>(() => {
+    const sRng = mulberry32(state.seed + state.year * 911 + state.round * 137);
+    return sRng() < circuit.rainChance * 0.45 ? (sRng() < 0.35 ? 'CHUVA_FORTE' : 'GAROA') : 'SECO';
+  });
+  const [mainStartingCompound, setMainStartingCompound] = useState<TireCompound>(() =>
+    forecast.initialWeather === 'CHUVA_FORTE' ? 'CHUVA' : forecast.initialWeather === 'GAROA' ? 'INTER' : 'MEDIO'
+  );
 
   // Sprint state
   const [isRunningSprint, setIsRunningSprint] = useState(false);
   const [sprintOrder, setSprintOrder] = useState<RaceCarState[]>([]);
   const totalLaps = isRunningSprint ? sprintTotalLaps : mainTotalLaps;
 
-  const [weather, setWeather] = useState<WeatherCondition>(() =>
-    rngRef.current() < circuit.rainChance * 0.45 ? (rngRef.current() < 0.35 ? 'CHUVA_FORTE' : 'GAROA') : 'SECO'
-  );
-  const [forecast] = useState<WeatherForecast>(() =>
-    generateWeatherForecast(circuit, mainTotalLaps, weather, state.seed + state.year * 73 + state.round * 31)
-  );
+  const [weather, setWeather] = useState<WeatherCondition>(mainWeather);
+  const [trackRubber, setTrackRubber] = useState<number>(() => getInitialTrackRubber(circuit, mainWeather, 'RACE'));
   const [rainWarningSent, setRainWarningSent] = useState(false);
-  const [startingCompound, setStartingCompound] = useState<TireCompound>(() =>
-    weather === 'CHUVA_FORTE' ? 'CHUVA' : weather === 'GAROA' ? 'INTER' : 'MEDIO'
-  );
+  const [startingCompound, setStartingCompound] = useState<TireCompound>(mainStartingCompound);
   const [qualiGrid, setQualiGrid] = useState<QualiEntry[]>([]);
-  const [qualiPhaseLabel, setQualiPhaseLabel] = useState<'Q1' | 'Q2' | 'Q3'>('Q1');
   const [qualiErrorMsg, setQualiErrorMsg] = useState('');
+  const [qualiReleaseNote, setQualiReleaseNote] = useState('');
   const wasAutoBeforeModalRef = useRef(false);
 
-  // Lights out 1..5
+  // Interactive Lights out
   const [lightsCount, setLightsCount] = useState(0);
   const [lightsGoneOut, setLightsGoneOut] = useState(false);
+  const lightsOutTimestampRef = useRef<number | null>(null);
+  const pendingLaunchRef = useRef<{ asSprint: boolean; grid: QualiEntry[] } | null>(null);
+  const [reactionBanner, setReactionBanner] = useState<string>('');
+  const [startReactionDeltaSec, setStartReactionDeltaSec] = useState(0);
 
   // Live Race State
   const [cars, setCars] = useState<RaceCarState[]>([]);
@@ -172,6 +214,15 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
   const [lapHistory, setLapHistory] = useState<{ lap: number; positions: Record<string, number> }[]>([]);
   const [shakeScreen, setShakeScreen] = useState(false);
 
+  // Contextual 1-sentence skippable hints
+  const [dismissedHints, setDismissedHints] = useState<Record<string, boolean>>({});
+  const shouldShowHint = (key: 'pit' | 'duel' | 'ers' | 'setup') =>
+    !state.seenHints?.[key] && !dismissedHints[key];
+  const dismissHint = (key: 'pit' | 'duel' | 'ers' | 'setup') => {
+    setDismissedHints((prev) => ({ ...prev, [key]: true }));
+    onMarkHintSeen?.(key);
+  };
+
   // Pit stop mini-game (cursor animated via ref directly in DOM, zero 60fps re-render)
   const [showPitModal, setShowPitModal] = useState(false);
   const [selectedCompound, setSelectedCompound] = useState<TireCompound>('DURO');
@@ -181,15 +232,28 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
   const [queuedPit, setQueuedPit] = useState<{ compound: TireCompound; stopSec: number } | null>(null);
   const [perfectPitAchieved, setPerfectPitAchieved] = useState(false);
 
-  // Interactive Duel & Radio
+  // Interactive Duel, Blocking Rule Radio & Non-blocking Tactical Toast
   const [activeDuel, setActiveDuel] = useState<OvertakeDuel | null>(null);
   const [activeRadio, setActiveRadio] = useState<RadioPrompt | null>(null);
+  const [activeToast, setActiveToast] = useState<RaceToastPrompt | null>(null);
+  const interruptCountRef = useRef(0);
+  const lastInterruptLapRef = useRef(-999);
+  const lastInterruptTimeRef = useRef(0);
+  const [showSimConfirm, setShowSimConfirm] = useState(openSimulateConfirm);
+  const [simSummaryLines, setSimSummaryLines] = useState<string[] | null>(null);
   const [moralDelta, setMoralDelta] = useState(0);
   const [trustDelta, setTrustDelta] = useState(0);
   const [teamRelDelta, setTeamRelDelta] = useState(0);
 
+  // Auto-dismiss non-blocking tactical toasts after 9s so they never clutter the track
+  useEffect(() => {
+    if (!activeToast) return;
+    const id = window.setTimeout(() => setActiveToast(null), 9000);
+    return () => window.clearTimeout(id);
+  }, [activeToast]);
+
   // Telemetry flags for achievements & rules
-  const [wasWetRace, setWasWetRace] = useState(weather !== 'SECO');
+  const [wasWetRace, setWasWetRace] = useState(mainWeather !== 'SECO');
   const [hadRedFlag, setHadRedFlag] = useState(false);
   const [minTyreHealth, setMinTyreHealth] = useState(100);
   const [ignoredTeamOrder, setIgnoredTeamOrder] = useState(false);
@@ -203,31 +267,245 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
   // Results
   const [finalResult, setFinalResult] = useState<RaceWeekendResult | null>(null);
   const [finalOrder, setFinalOrder] = useState<RaceCarState[]>([]);
+  const [showPodiumInline, setShowPodiumInline] = useState(false);
+  const [rivalControversy, setRivalControversy] = useState(false);
+  const [showPlayerDnfChoice, setShowPlayerDnfChoice] = useState(false);
+  const dnfPromptShownRef = useRef(false);
 
-  // Timers cleanup on unmount
+  // Telemetry for live decision strip & post-race 3-line debrief
+  const [playerRecentLaps, setPlayerRecentLaps] = useState<number[]>([]);
+  const [stintStartLap, setStintStartLap] = useState<Record<string, number>>({});
+  const [pitStopTimes, setPitStopTimes] = useState<number[]>([]);
+  const [trafficLaps, setTrafficLaps] = useState(0);
+  const [cliffLaps, setCliffLaps] = useState(0);
+  const prevPlayerPosRef = useRef<number | null>(null);
+  const didHydrateRef = useRef(false);
+
+  // Hydrate mid-weekend snapshot once on mount so closing/reloading never loses progress
+  useEffect(() => {
+    if (didHydrateRef.current) return;
+    didHydrateRef.current = true;
+    const snap = loadWeekendSnapshot(state.saveSlotId, state.year, state.round, circuit.id);
+    if (!snap) return;
+    const rawStage = snap.stage as WeekendStage | undefined;
+    const safeStage: WeekendStage =
+      rawStage === 'LIGHTS_OUT'
+        ? 'QUALI_RESULT'
+        : rawStage === 'PRESS'
+          ? 'RESULTS'
+          : rawStage ?? 'QUALI_SETUP';
+    if (safeStage === 'QUALI_SETUP' && !snap.setupLocked && !Array.isArray(snap.qualiGrid)) return;
+
+    if (Array.isArray(snap.qualiGrid)) setQualiGrid(snap.qualiGrid as QualiEntry[]);
+    if (Array.isArray(snap.cars)) setCars(snap.cars as RaceCarState[]);
+    if (typeof snap.lap === 'number') setLap(snap.lap);
+    if (typeof snap.flag === 'string') setFlag(snap.flag as FlagState);
+    if (typeof snap.weather === 'string') setWeather(snap.weather as WeatherCondition);
+    if (typeof snap.isRunningSprint === 'boolean') setIsRunningSprint(snap.isRunningSprint);
+    if (Array.isArray(snap.sprintOrder)) setSprintOrder(snap.sprintOrder as RaceCarState[]);
+    if (Array.isArray(snap.lapHistory)) {
+      setLapHistory(snap.lapHistory as { lap: number; positions: Record<string, number> }[]);
+    }
+    if (typeof snap.paceMode === 'string') setPaceMode(snap.paceMode as PaceMode);
+    if (typeof snap.ersMode === 'string') setErsMode(snap.ersMode as ErsMode);
+    if (snap.carSetup && typeof snap.carSetup === 'object') setCarSetup(snap.carSetup as CarSetup);
+    if (typeof snap.setupLocked === 'boolean') setSetupLocked(snap.setupLocked);
+    if (snap.practiceBonus && typeof snap.practiceBonus === 'object') {
+      setPracticeBonus(snap.practiceBonus as { pace: number; quali: number; tyre: number });
+    }
+    if (typeof snap.mainStartingCompound === 'string') {
+      setMainStartingCompound(snap.mainStartingCompound as TireCompound);
+    }
+    if (typeof snap.startingCompound === 'string') {
+      setStartingCompound(snap.startingCompound as TireCompound);
+    }
+    if (typeof snap.wasWetRace === 'boolean') setWasWetRace(snap.wasWetRace);
+    if (typeof snap.hadRedFlag === 'boolean') setHadRedFlag(snap.hadRedFlag);
+    if (typeof snap.minTyreHealth === 'number') setMinTyreHealth(snap.minTyreHealth);
+    if (typeof snap.perfectPitAchieved === 'boolean') setPerfectPitAchieved(snap.perfectPitAchieved);
+    if (typeof snap.ignoredTeamOrder === 'boolean') setIgnoredTeamOrder(snap.ignoredTeamOrder);
+    if (typeof snap.moralDelta === 'number') setMoralDelta(snap.moralDelta);
+    if (typeof snap.trustDelta === 'number') setTrustDelta(snap.trustDelta);
+    if (typeof snap.teamRelDelta === 'number') setTeamRelDelta(snap.teamRelDelta);
+    if (typeof snap.teammateRelDelta === 'number') setTeammateRelDelta(snap.teammateRelDelta);
+    if (snap.swapOrderEvent && typeof snap.swapOrderEvent === 'object') {
+      setSwapOrderEvent(
+        snap.swapOrderEvent as { outcome: 'accepted' | 'refused'; teammateId: string; teammateName: string; lap: number }
+      );
+    }
+    if (typeof snap.rivalControversy === 'boolean') setRivalControversy(snap.rivalControversy);
+    if (typeof snap.startReactionDeltaSec === 'number') setStartReactionDeltaSec(snap.startReactionDeltaSec);
+    if (snap.finalResult && typeof snap.finalResult === 'object') {
+      setFinalResult(snap.finalResult as RaceWeekendResult);
+    }
+    if (Array.isArray(snap.finalOrder)) setFinalOrder(snap.finalOrder as RaceCarState[]);
+    if (Array.isArray(snap.playerRecentLaps)) setPlayerRecentLaps(snap.playerRecentLaps as number[]);
+    if (snap.stintStartLap && typeof snap.stintStartLap === 'object') {
+      setStintStartLap(snap.stintStartLap as Record<string, number>);
+    }
+    if (Array.isArray(snap.pitStopTimes)) setPitStopTimes(snap.pitStopTimes as number[]);
+    if (typeof snap.trafficLaps === 'number') setTrafficLaps(snap.trafficLaps);
+    if (typeof snap.cliffLaps === 'number') setCliffLaps(snap.cliffLaps);
+
+    setAutoPlaying(false);
+    setStage(safeStage);
+    setTicker((prev) => ['Etapa retomada de onde você parou.', ...prev].slice(0, 24));
+  }, [circuit.id, state.round, state.saveSlotId, state.year]);
+
+  // Debounced weekend snapshot: save every 3 laps, when paused, on modal open, or stage change (omit bulky lapHistory)
+  const lastSnapStageRef = useRef<WeekendStage | null>(null);
+  const lastSnapLapRef = useRef<number>(-99);
+  useEffect(() => {
+    if (!didHydrateRef.current) return;
+    if (stage === 'LIGHTS_OUT') return;
+    if (stage === 'QUALI_SETUP' && !setupLocked && qualiGrid.length === 0) return;
+
+    const stageChanged = lastSnapStageRef.current !== stage;
+    const modalOpen = Boolean(activeDuel || activeRadio || showPitModal);
+    const lapCheckpoint = stage === 'RACE' && lap > 0 && lap - lastSnapLapRef.current >= 3;
+    const shouldSave = stageChanged || !autoPlaying || modalOpen || lapCheckpoint || stage === 'RESULTS';
+    if (!shouldSave) return;
+
+    lastSnapStageRef.current = stage;
+    lastSnapLapRef.current = lap;
+
+    saveWeekendSnapshot(state.saveSlotId, state.year, state.round, circuit.id, {
+      stage,
+      qualiGrid,
+      cars,
+      lap,
+      flag,
+      weather,
+      isRunningSprint,
+      sprintOrder,
+      paceMode,
+      ersMode,
+      carSetup,
+      setupLocked,
+      practiceBonus,
+      mainStartingCompound,
+      startingCompound,
+      wasWetRace,
+      hadRedFlag,
+      minTyreHealth,
+      perfectPitAchieved,
+      ignoredTeamOrder,
+      moralDelta,
+      trustDelta,
+      teamRelDelta,
+      teammateRelDelta,
+      swapOrderEvent,
+      rivalControversy,
+      startReactionDeltaSec,
+      finalResult,
+      finalOrder,
+      playerRecentLaps,
+      stintStartLap,
+      pitStopTimes,
+      trafficLaps,
+      cliffLaps,
+    });
+  }, [
+    activeDuel,
+    activeRadio,
+    autoPlaying,
+    cars,
+    carSetup,
+    circuit.id,
+    cliffLaps,
+    ersMode,
+    finalOrder,
+    finalResult,
+    flag,
+    hadRedFlag,
+    ignoredTeamOrder,
+    isRunningSprint,
+    lap,
+    mainStartingCompound,
+    minTyreHealth,
+    moralDelta,
+    paceMode,
+    perfectPitAchieved,
+    pitStopTimes,
+    playerRecentLaps,
+    practiceBonus,
+    qualiGrid,
+    rivalControversy,
+    setupLocked,
+    showPitModal,
+    sprintOrder,
+    stage,
+    startReactionDeltaSec,
+    startingCompound,
+    state.round,
+    state.saveSlotId,
+    state.year,
+    stintStartLap,
+    swapOrderEvent,
+    teamRelDelta,
+    teammateRelDelta,
+    trafficLaps,
+    trustDelta,
+    wasWetRace,
+    weather,
+  ]);
+
+  // Procedural Web Audio ambient beds (engine RPM & rain) + clean unmount stop
+  const currentPlayerInPit = Boolean(cars.find((c) => c.isPlayer)?.inPit);
+  useEffect(() => {
+    const racingLive =
+      stage === 'RACE' && autoPlaying && !activeDuel && !activeRadio && !showPitModal && !finalResult;
+    if (racingLive) {
+      const targetRpm = currentPlayerInPit
+        ? 0.22
+        : flag === 'SC' || flag === 'VSC'
+          ? 0.38
+          : paceMode === 'ATACAR'
+            ? 0.92
+            : paceMode === 'POUPAR'
+              ? 0.48
+              : 0.66;
+      soundFX.startEngine(targetRpm);
+      soundFX.setEngineRpm(targetRpm, 0.3);
+    } else {
+      soundFX.stopEngine();
+    }
+  }, [activeDuel, activeRadio, autoPlaying, currentPlayerInPit, finalResult, flag, paceMode, showPitModal, stage]);
+
+  useEffect(() => {
+    soundFX.setRain(stage === 'RACE' && weather !== 'SECO', weather === 'CHUVA_FORTE');
+  }, [stage, weather]);
+
+  // Timers & ambient audio cleanup on unmount
   const timersRef = useRef<number[]>([]);
+  const clearAllTimers = useCallback(() => {
+    timersRef.current.forEach((id) => window.clearTimeout(id));
+    timersRef.current = [];
+  }, []);
   useEffect(() => {
     return () => {
       timersRef.current.forEach((id) => window.clearTimeout(id));
+      soundFX.stopAllAmbient();
     };
   }, []);
 
-  // SVG Track path animation (ref + direct DOM transform; zero 60fps React re-renders)
-  const pathRef = useRef<SVGPathElement | null>(null);
-  const [trackLength, setTrackLength] = useState(800);
+  // Precomputed track geometry cache (zero DOM getPointAtLength per frame!)
+  const trackCache = useMemo(
+    () => getTrackPathCache(circuit.svgPath, 200),
+    [circuit.svgPath]
+  );
+  const trackCacheRef = useRef(trackCache);
+  trackCacheRef.current = trackCache;
   const lapProgressRef = useRef(0); // 0..1 smooth animation between laps
   const dotRefs = useRef<Record<string, SVGGElement | null>>({});
   const carsRef = useRef<RaceCarState[]>(cars);
   carsRef.current = cars;
-  const trackLengthRef = useRef(trackLength);
-  trackLengthRef.current = trackLength;
   const confettiRef = useRef<HTMLCanvasElement | null>(null);
 
   const updateCarDotsDOM = useCallback(() => {
-    const pathEl = pathRef.current;
+    const cache = trackCacheRef.current;
     const list = carsRef.current;
-    if (!pathEl || list.length === 0) return;
-    const tLen = trackLengthRef.current;
+    if (!cache || list.length === 0) return;
     const leaderTime = list[0]?.totalTimeSec ?? 0;
     const progress = lapProgressRef.current;
     for (let idx = 0; idx < list.length; idx++) {
@@ -237,24 +515,15 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
       if (!gEl) continue;
       const gapOffset = Math.min(0.82, Math.max(0, c.totalTimeSec - leaderTime) * 0.012);
       const frac = (((progress - gapOffset - idx * 0.006) % 1) + 1) % 1;
-      const len = Math.max(0, Math.min(tLen, frac * tLen));
-      const pt = pathEl.getPointAtLength(len);
+      const pt = interpolateTrackPoint(cache, frac);
       gEl.setAttribute('transform', `translate(${pt.x}, ${pt.y})`);
     }
   }, []);
 
-  useEffect(() => {
-    if (pathRef.current) {
-      const len = pathRef.current.getTotalLength();
-      trackLengthRef.current = len;
-      setTrackLength(len);
-    }
-  }, [stage, circuit.id]);
-
-  // Keep DOM transforms synced whenever cars or trackLength update
+  // Keep DOM transforms synced whenever cars or track geometry update
   useEffect(() => {
     updateCarDotsDOM();
-  }, [cars, trackLength, updateCarDotsDOM]);
+  }, [cars, trackCache, updateCarDotsDOM]);
 
   // Animate car dots via direct DOM transform: 60fps when animationsEnabled, 4x/s when disabled
   useEffect(() => {
@@ -348,6 +617,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
   }, [pitMiniActive]);
 
   const engRating = team.staff[0]?.rating ?? 75;
+  const engTrust = state.player.stats.confiancaEngenheiro ?? 60;
   const engPracticeMult = 1 + Math.max(-0.2, (engRating - 75) * 0.015);
   const practicePaceVal = Number((0.07 * engPracticeMult).toFixed(3));
   const practiceTyreVal = Number((0.08 * engPracticeMult).toFixed(3));
@@ -359,7 +629,6 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
     if (prog === 'SETUP') setPracticeBonus({ pace: practicePaceVal, quali: 0, tyre: 0 });
     if (prog === 'PNEUS') setPracticeBonus({ pace: 0, quali: 0, tyre: practiceTyreVal });
     if (prog === 'QUALI') setPracticeBonus({ pace: 0, quali: practiceQualiVal, tyre: 0 });
-    setStage('QUALI_CHOICE');
   };
 
   const handleTestSetup = () => {
@@ -370,62 +639,120 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
       carSetup,
       circuit,
       engRating,
-      state.seed + state.year * 17 + state.round * 29 + nextRun * 11
+      state.seed + state.year * 17 + state.round * 29 + nextRun * 11,
+      engTrust
     );
     setSetupFeedback(fb);
+    setSetupDirections(getSetupDirectionalHints(carSetup, circuit, engTrust));
   };
 
-  const handleRunQuali = (risk: 'SEGURO' | 'ARRISCADO') => {
+  const handleRunQuali = () => {
     soundFX.click();
-    // Parc Ferme locks setup after Qualifying
     setSetupLocked(true);
+    // Real release-timing tradeoff: Início (pista verde, sem tráfego), Limpa (equilíbrio), Final (pista emborrachada, risco de tráfego)
+    let timingBonus = 0;
+    let timingNote = '';
+    const tRoll = mulberry32(state.seed + state.year * 173 + state.round * 43)();
+    if (releaseTiming === 'INICIO') {
+      timingBonus = -0.02;
+      timingNote = 'Saída no início: pista limpa, mas menos emborrachada.';
+    } else if (releaseTiming === 'FINAL') {
+      if (tRoll < 0.28) {
+        timingBonus = -0.18;
+        timingNote = 'Tráfego no setor 3 no fim da sessão atrapalhou sua volta.';
+      } else {
+        timingBonus = 0.14;
+        timingNote = 'Saída no final: pista no auge de aderência (+0.14s)!';
+      }
+    } else {
+      timingBonus = 0.04;
+      timingNote = 'Janela limpa: volta equilibrada sem tráfego.';
+    }
+
     const { grid, playerError } = simulateQualifying(
       state,
       circuit,
-      weather,
-      risk,
-      practiceBonus.quali,
+      mainWeather,
+      qualiRisk,
+      practiceBonus.quali + timingBonus,
       carSetup
     );
     setQualiGrid(grid);
-    const playerPos = grid.findIndex((g) => g.isPlayer);
-    if (weather === 'CHUVA_FORTE') setStartingCompound('CHUVA');
-    else if (weather === 'GAROA') setStartingCompound('INTER');
-    else setStartingCompound(playerPos >= 0 && playerPos < 6 ? 'MACIO' : playerPos < 14 ? 'MEDIO' : 'DURO');
-
+    setQualiReleaseNote(timingNote);
     setQualiErrorMsg(
-      playerError ? 'Você escapou na curva 9 durante a volta arriscada e perdeu tempo precioso!' : ''
+      playerError ? 'Você escapou na curva 9 durante a volta arriscada e perdeu tempo!' : ''
     );
-    setQualiPhaseLabel('Q1');
-    setStage('QUALI_RUN');
+
+    setStage('QUALI_RESULT');
+    if (animationsEnabled) {
+      setQualiRevealPct(0);
+      timersRef.current.push(window.setTimeout(() => setQualiRevealPct(45), 220));
+      timersRef.current.push(window.setTimeout(() => setQualiRevealPct(85), 500));
+      timersRef.current.push(window.setTimeout(() => setQualiRevealPct(100), 780));
+    } else {
+      setQualiRevealPct(100);
+    }
   };
 
-  const displayedQualiList = useMemo(() => {
-    if (qualiGrid.length === 0) return [];
-    if (qualiPhaseLabel === 'Q1') {
-      return [...qualiGrid].sort((a, b) => a.q1Sec - b.q1Sec);
-    }
-    if (qualiPhaseLabel === 'Q2') {
-      const inQ2 = qualiGrid.filter((q) => q.eliminatedIn !== 'Q1').sort((a, b) => (a.q2Sec ?? 999) - (b.q2Sec ?? 999));
-      const outQ1 = qualiGrid.filter((q) => q.eliminatedIn === 'Q1').sort((a, b) => a.q1Sec - b.q1Sec);
-      return [...inQ2, ...outQ1];
-    }
-    return qualiGrid;
-  }, [qualiGrid, qualiPhaseLabel]);
+  const launchRaceNow = useCallback(
+    (asSprint: boolean, gridToUse: QualiEntry[], reactionDeltaSec: number, bannerText: string) => {
+      clearAllTimers();
+      // Strict Sprint vs Main Race state isolation
+      const raceWeather = asSprint ? sprintWeather : mainWeather;
+      const raceCompound: TireCompound = asSprint
+        ? sprintWeather === 'CHUVA_FORTE'
+          ? 'CHUVA'
+          : sprintWeather === 'GAROA'
+            ? 'INTER'
+            : 'MACIO'
+        : mainStartingCompound;
+
+      const initialGrid = createInitialRaceGrid(state, gridToUse, raceWeather, raceCompound);
+      setIsRunningSprint(asSprint);
+      setWeather(raceWeather);
+      setTrackRubber(getInitialTrackRubber(circuit, raceWeather, 'RACE'));
+      setStartingCompound(raceCompound);
+      setWasWetRace(raceWeather !== 'SECO');
+      setHadRedFlag(false);
+      setMinTyreHealth(100);
+      setWarnedTwoCompound(false);
+      setRainWarningSent(false);
+      setFlag('VERDE');
+      setPaceMode('NORMAL');
+      setErsMode('NEUTRO');
+      setQueuedPit(null);
+      setLapHistory([]);
+      setPlayerRecentLaps([]);
+      setStintStartLap({});
+      setPitStopTimes([]);
+      setTrafficLaps(0);
+      setCliffLaps(0);
+      prevPlayerPosRef.current = initialGrid.find((c) => c.isPlayer)?.position ?? null;
+      setCars(initialGrid);
+      setLap(0);
+      setStartReactionDeltaSec(reactionDeltaSec);
+      setReactionBanner('');
+      setTicker([
+        asSprint
+          ? `LARGADA DA SPRINT (${sprintTotalLaps} voltas · isolada da prova principal)! ${bannerText}`
+          : `LUZES APAGADAS! Começa o ${circuit.gpName}! ${bannerText}`,
+      ]);
+      setStage('RACE');
+      setAutoPlaying(true);
+    },
+    [clearAllTimers, circuit.gpName, mainStartingCompound, mainWeather, sprintTotalLaps, sprintWeather, state]
+  );
 
   const startLightsOut = (asSprint = false, overrideGrid?: QualiEntry[]) => {
     soundFX.click();
+    clearAllTimers();
     const gridToUse = overrideGrid ?? qualiGrid;
-    const initialGrid = createInitialRaceGrid(state, gridToUse, weather, startingCompound);
+    pendingLaunchRef.current = { asSprint, grid: gridToUse };
     setIsRunningSprint(asSprint);
-    setCars(initialGrid);
-    setLap(0);
-    setFlag('VERDE');
-    setErsMode('NEUTRO');
-    setQueuedPit(null);
-    setLapHistory([]);
     setLightsCount(0);
     setLightsGoneOut(false);
+    setReactionBanner('');
+    lightsOutTimestampRef.current = null;
     setStage('LIGHTS_OUT');
 
     for (let i = 1; i <= 5; i++) {
@@ -433,44 +760,84 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
         window.setTimeout(() => {
           setLightsCount(i);
           soundFX.lightBeep();
-        }, i * 480)
+        }, i * 360)
       );
     }
+    const randomHold = 360 + Math.floor(Math.random() * 540);
     timersRef.current.push(
       window.setTimeout(() => {
         setLightsGoneOut(true);
+        lightsOutTimestampRef.current = performance.now();
         soundFX.lightsOut();
         soundFX.vibrate([45, 40, 85]);
-      }, 3100)
-    );
-    timersRef.current.push(
-      window.setTimeout(() => {
-        setStage('RACE');
-        setAutoPlaying(true);
-        setTicker((prev) => [
-          asSprint
-            ? `LARGADA DA SPRINT (${sprintTotalLaps} voltas)! Sem pit obrigatório!`
-            : `LUZES APAGADAS! Começa o ${circuit.gpName}!`,
-          ...prev,
-        ]);
-      }, 3750)
+      }, 5 * 360 + randomHold)
     );
   };
 
+  const handlePlayerLaunchTap = useCallback(() => {
+    const pending = pendingLaunchRef.current;
+    if (!pending) return;
+    if (!lightsGoneOut || lightsOutTimestampRef.current === null) {
+      // Jump start! Penalty to pit lane start
+      soundFX.alert();
+      const msg = 'QUEIMOU A LARGADA! Saída do pit lane (+6.0s).';
+      setReactionBanner(msg);
+      clearAllTimers();
+      timersRef.current.push(
+        window.setTimeout(() => launchRaceNow(pending.asSprint, pending.grid, 6.0, msg), 500)
+      );
+      return;
+    }
+    const rtMs = Math.round(performance.now() - lightsOutTimestampRef.current);
+    let delta = 0;
+    let msg = '';
+    if (rtMs <= 280) {
+      delta = -0.85;
+      msg = `Largada perfeita! (${rtMs}ms)`;
+    } else if (rtMs <= 520) {
+      delta = -0.25;
+      msg = `Boa reação (${rtMs}ms)`;
+    } else {
+      delta = 0.35;
+      msg = `Reação lenta (${rtMs}ms)`;
+    }
+    soundFX.lightsOut();
+    setReactionBanner(msg);
+    clearAllTimers();
+    timersRef.current.push(
+      window.setTimeout(() => launchRaceNow(pending.asSprint, pending.grid, delta, msg), 380)
+    );
+  }, [clearAllTimers, launchRaceNow, lightsGoneOut]);
+
+  const handleSkipLightsOut = useCallback(() => {
+    const pending = pendingLaunchRef.current;
+    if (!pending) return;
+    soundFX.click();
+    // Neutral skip: exact grid position maintained (0.0s reaction delta, zero penalty)
+    launchRaceNow(pending.asSprint, pending.grid, 0, 'Largada neutra (posição do grid mantida).');
+  }, [launchRaceNow]);
+
   const handleSimulateSprintQuick = () => {
     soundFX.click();
+    const sprintCmp: TireCompound =
+      sprintWeather === 'CHUVA_FORTE' ? 'CHUVA' : sprintWeather === 'GAROA' ? 'INTER' : 'MACIO';
     const { sprintOrder: sOrder } = simulateSprintQuick({
       state,
       circuit,
       grid: qualiGrid,
-      weather,
+      weather: sprintWeather,
       playerSetup: carSetup,
-      playerCompound: startingCompound,
+      playerCompound: sprintCmp,
       practiceBonus,
       seed: state.seed + state.year * 193 + state.round * 61,
     });
     setSprintOrder(sOrder);
     setIsRunningSprint(false);
+    // Reset main race weather/compound explicitly so Sprint never leaks
+    setWeather(mainWeather);
+    setStartingCompound(mainStartingCompound);
+    setWasWetRace(mainWeather !== 'SECO');
+    setHadRedFlag(false);
     setStage('SPRINT_RESULTS');
   };
 
@@ -515,20 +882,26 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
       practiceBonus,
       playerSetup: carSetup,
       isSprint: isRunningSprint,
+      startReactionDeltaSec: nextLap === 1 ? startReactionDeltaSec : 0,
       forecast: isRunningSprint ? undefined : forecast,
       rainWarningSent,
       warnedTwoCompound,
       wasWetSoFar: wasWetRace,
       hadRedFlagSoFar: hadRedFlag,
+      trackRubber,
       rng: rngRef.current,
     });
 
     setCars(res.cars);
     setLap(nextLap);
     setWeather(res.newWeather);
+    if (typeof res.newTrackRubber === 'number') setTrackRubber(res.newTrackRubber);
     setFlag(res.newFlag);
     setQueuedPit(null);
-    if (res.rainRadarWarning) setRainWarningSent(true);
+    if (res.rainRadarWarning) {
+      setRainWarningSent(true);
+      soundFX.radioStatic();
+    }
     if (res.forcedErsNeutral) setErsMode('NEUTRO');
     if (!autoPlaying) {
       lapProgressRef.current = (lapProgressRef.current + 0.25) % 1;
@@ -539,13 +912,58 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
       setHadRedFlag(true);
       soundFX.vibrate([70, 35, 70]);
     }
+
+    // Track stint start laps for every car entering pit this lap
+    const pittedIds = res.cars.filter((c) => c.inPit).map((c) => c.driverId);
+    if (pittedIds.length > 0) {
+      setStintStartLap((prev) => {
+        const next = { ...prev };
+        pittedIds.forEach((id) => {
+          next[id] = nextLap;
+        });
+        return next;
+      });
+    }
+
     const pCar = res.cars.find((c) => c.isPlayer);
-    if (pCar) setMinTyreHealth((prev) => Math.min(prev, pCar.tyreHealth));
+    if (pCar) {
+      setMinTyreHealth((prev) => Math.min(prev, pCar.tyreHealth));
+      if (!pCar.dnf && pCar.lastLapSec > 0) {
+        setPlayerRecentLaps((prev) => [...prev.slice(-9), pCar.lastLapSec]);
+      }
+      if (!pCar.dnf && pCar.tyreHealth < 30) {
+        setCliffLaps((n) => n + 1);
+      }
+      if (pCar.inPit) {
+        soundFX.pitGun();
+      }
+      // Track traffic laps (car closely ahead under green flag)
+      const pIdx = res.cars.findIndex((c) => c.isPlayer);
+      if (!pCar.dnf && res.newFlag === 'VERDE' && pIdx > 0) {
+        const carAhead = res.cars[pIdx - 1];
+        if (carAhead && !carAhead.dnf && pCar.totalTimeSec - carAhead.totalTimeSec <= 1.25) {
+          setTrafficLaps((n) => n + 1);
+        }
+      }
+      // Overtake audio cue
+      if (prevPlayerPosRef.current !== null && !pCar.dnf && pCar.position < prevPlayerPosRef.current) {
+        soundFX.overtake();
+      }
+      if (pCar.dnf && !dnfPromptShownRef.current && nextLap < totalLaps) {
+        dnfPromptShownRef.current = true;
+        setAutoPlaying(false);
+        setShowPlayerDnfChoice(true);
+      }
+      prevPlayerPosRef.current = pCar.position;
+    }
 
     if (res.collisionShock) {
       setShakeScreen(true);
       soundFX.alert();
-      soundFX.vibrate([65, 30, 50]);
+      // Never fire shake + vibration together on minor incidents; reserve vibration for major shocks/DNFs
+      if (res.collisionMajor) {
+        soundFX.vibrate([65, 30, 50]);
+      }
       timersRef.current.push(window.setTimeout(() => setShakeScreen(false), 400));
     }
 
@@ -613,40 +1031,60 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
           'vitoria',
           state.player.stats.relacaoEquipe ?? 60,
           { rank, round: state.round + 1, totalRounds: state.calendar.length },
-          rngRef.current
+          rngRef.current,
+          { tier: state.tier, posDelta: enrichedResult.gridPos - enrichedResult.finishPos }
         );
         setTicker((prev) => [`📻 ${engName}: "${line}"`, ...prev].slice(0, 24));
       }
       setCars(sortedFinal);
       setFinalOrder(sortedFinal);
       setFinalResult(enrichedResult);
+      setShowPodiumInline(enrichedResult.finishPos <= 3 && !enrichedResult.dnf);
       setAutoPlaying(false);
       timersRef.current.push(
         window.setTimeout(() => {
-          setStage(enrichedResult.finishPos <= 3 && !enrichedResult.dnf ? 'PODIUM' : 'RESULTS');
+          setStage('RESULTS');
           soundFX.achievement();
-        }, 650)
+        }, 550)
       );
       return;
     }
 
-    if (res.duel) {
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const realCooldownOk = nowMs - lastInterruptTimeRef.current >= 3000;
+    const capAndGapOk = interruptCountRef.current < 3 && nextLap - lastInterruptLapRef.current >= 4;
+
+    if (res.duel && realCooldownOk && capAndGapOk) {
+      interruptCountRef.current += 1;
+      lastInterruptLapRef.current = nextLap;
+      lastInterruptTimeRef.current = nowMs;
+      if (state.rival && res.duel.opponentId === state.rival.driverId) {
+        setRivalControversy(true);
+      }
       wasAutoBeforeModalRef.current = autoPlaying;
       setAutoPlaying(false);
       setActiveDuel(res.duel);
-      soundFX.vibrate([35, 35, 35]);
-    } else if (res.radio) {
+    } else if (res.radio && realCooldownOk && capAndGapOk) {
+      interruptCountRef.current += 1;
+      lastInterruptLapRef.current = nextLap;
+      lastInterruptTimeRef.current = nowMs;
       if (res.radio.id.startsWith('radio_two_compound_')) {
         setWarnedTwoCompound(true);
       }
       wasAutoBeforeModalRef.current = autoPlaying;
       setAutoPlaying(false);
+      soundFX.radioStatic();
       setActiveRadio(res.radio);
+    } else if (res.toast && !activeToast) {
+      // Non-blocking tactical toast: never pauses autoplay
+      soundFX.radioStatic();
+      setActiveToast(res.toast);
     }
   }, [
     stage,
     activeDuel,
     activeRadio,
+    activeToast,
     showPitModal,
     lap,
     totalLaps,
@@ -673,6 +1111,8 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
     hadRedFlag,
     minTyreHealth,
     warnedTwoCompound,
+    startReactionDeltaSec,
+    trackRubber,
     finalResult,
   ]);
 
@@ -687,9 +1127,14 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
   const advanceLapRef = useRef(advanceLap);
   advanceLapRef.current = advanceLap;
 
-  // Keyboard shortcuts (without re-attaching on 60fps lapProgress ticks)
+  // Keyboard shortcuts (Space works in LIGHTS_OUT and RACE!)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (stage === 'LIGHTS_OUT' && e.code === 'Space') {
+        e.preventDefault();
+        handlePlayerLaunchTap();
+        return;
+      }
       if (stage !== 'RACE') return;
       if (e.key === 'Escape' && showPitModal && !pitMiniActive) {
         setShowPitModal(false);
@@ -726,7 +1171,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [stage, pitMiniActive, showPitModal, activeDuel, activeRadio, autoPlaying]);
+  }, [stage, pitMiniActive, showPitModal, activeDuel, activeRadio, autoPlaying, handlePlayerLaunchTap]);
 
   const handleSkipRace = () => {
     if (finalResult || lap >= totalLaps) return;
@@ -734,6 +1179,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
     let curCars = [...cars];
     let curWeather = weather;
     let curFlag = flag;
+    let curRubber = trackRubber;
     const curHist = [...lapHistory];
     let curLap = lap;
     let wet = wasWetRace;
@@ -748,7 +1194,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
       let autoPitStopSec: number | null = pendingPit?.stopSec ?? null;
       pendingPit = null;
 
-      if (!autoPitCompound && pCar && !pCar.dnf && curFlag !== 'VERMELHA' && curLap < totalLaps - 1) {
+      if (!autoPitCompound && tierFeat.hasPitStop && pCar && !pCar.dnf && curFlag !== 'VERMELHA' && curLap < totalLaps - 1) {
         const isDry = curWeather === 'SECO' || curWeather === 'SECANDO';
         const wrongTires =
           (curWeather === 'CHUVA_FORTE' && pCar.compound !== 'CHUVA') ||
@@ -760,13 +1206,13 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
             (cmp) => cmp === 'MACIO' || cmp === 'MEDIO' || cmp === 'DURO'
           )
         );
-        const needsTwoCompound = state.tier !== 'KART' && isDry && dryUsed.size < 2;
+        const needsTwoCompound = tierFeat.hasTwoCompoundRule && isDry && dryUsed.size < 2;
         const plannedTwoCompoundLap = needsTwoCompound && curLap >= Math.round(totalLaps * 0.52) && pCar.pitStops === 0;
 
         if (
           wrongTires ||
           pCar.tyreHealth < 38 ||
-          (curFlag === 'SC' && pCar.tyreHealth < 65 && pCar.pitStops === 0) ||
+          (tierFeat.hasSafetyCar && curFlag === 'SC' && pCar.tyreHealth < 65 && pCar.pitStops === 0) ||
           plannedTwoCompoundLap
         ) {
           const remaining = totalLaps - curLap;
@@ -774,7 +1220,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
             autoPitCompound = 'CHUVA';
           } else if (curWeather === 'GAROA') {
             autoPitCompound = 'INTER';
-          } else if (state.tier !== 'KART') {
+          } else if (tierFeat.hasTwoCompoundRule) {
             const unusedDry = (['MACIO', 'MEDIO', 'DURO'] as TireCompound[]).filter((cmp) => !dryUsed.has(cmp));
             const pool = unusedDry.length > 0 ? unusedDry : (['MACIO', 'MEDIO', 'DURO'] as TireCompound[]);
             if (remaining <= 9 && pool.includes('MACIO')) autoPitCompound = 'MACIO';
@@ -804,16 +1250,19 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
         practiceBonus,
         playerSetup: carSetup,
         isSprint: isRunningSprint,
+        startReactionDeltaSec: curLap === 1 ? startReactionDeltaSec : 0,
         forecast: isRunningSprint ? undefined : forecast,
         rainWarningSent: true,
         warnedTwoCompound: true,
         wasWetSoFar: wet,
         hadRedFlagSoFar: red,
+        trackRubber: curRubber,
         rng: rngRef.current,
       });
       curCars = res.cars;
       curWeather = res.newWeather;
       curFlag = res.newFlag;
+      if (typeof res.newTrackRubber === 'number') curRubber = res.newTrackRubber;
       if (curWeather !== 'SECO') wet = true;
       if (curFlag === 'VERMELHA') red = true;
       const updatedPCar = curCars.find((c) => c.isPlayer);
@@ -853,26 +1302,148 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
         minTyreHealth: minTyre,
       }
     );
+    const playerAlreadyDnf = Boolean(cars.find((c) => c.isPlayer)?.dnf);
     const sprintIdx = sprintOrder.findIndex((c) => c.isPlayer);
     const enrichedResult: RaceWeekendResult =
       sprintWeekend && sprintOrder.length > 0 && sprintIdx >= 0
         ? {
             ...result,
+            simulated: !playerAlreadyDnf,
             isSprintWeekend: true,
             sprintFinishPos: sprintIdx + 1,
             sprintPoints: sprintOrder[sprintIdx].dnf ? 0 : SPRINT_POINTS[sprintIdx] ?? 0,
           }
-        : result;
+        : { ...result, simulated: !playerAlreadyDnf };
     if (penaltyLogs.length > 0) {
       setTicker((prev) => [...penaltyLogs.reverse(), ...prev].slice(0, 24));
     }
+    const deltaPos = enrichedResult.gridPos - enrichedResult.finishPos;
+    const posLine = enrichedResult.dnf
+      ? `Largou em P${enrichedResult.gridPos} e abandonou (${enrichedResult.dnfReason ?? 'incidente'}).`
+      : deltaPos > 0
+        ? `Largou em P${enrichedResult.gridPos} e terminou em P${enrichedResult.finishPos} (+${deltaPos} posição(ões)).`
+        : deltaPos < 0
+          ? `Largou em P${enrichedResult.gridPos} e terminou em P${enrichedResult.finishPos} (${deltaPos} posição(ões)).`
+          : `Largou e terminou em P${enrichedResult.finishPos}.`;
+    const pFinal = sortedFinal.find((c) => c.isPlayer);
+    const pitCount = pFinal?.pitStops ?? 0;
+    const cmpList = pFinal?.compoundsUsed?.join(' → ') ?? startingCompound;
+    const pitLine =
+      !tierFeat.hasPitStop
+        ? 'Corrida direta sem paradas nos boxes.'
+        : pitCount === 0
+          ? `Paradas: nenhuma (ficou com ${startingCompound}).`
+          : `Paradas: ${pitCount} (${cmpList}).`;
+    const incParts: string[] = [];
+    if (red && tierFeat.hasSafetyCar) incParts.push('bandeira vermelha');
+    if (wet) incParts.push('pista molhada');
+    if (penaltyLogs.length > 0) incParts.push(`${penaltyLogs.length} punição(ões)`);
+    const incLine =
+      incParts.length > 0
+        ? `Incidentes: ${incParts.join(' · ')}.`
+        : 'Incidentes: corrida limpa, sem intervenções graves.';
+
+    setSimSummaryLines([posLine, pitLine, incLine]);
+    setMoralDelta(0);
+    setTrustDelta(0);
+    setTeamRelDelta(0);
+    setActiveToast(null);
     setCars(sortedFinal);
     setFinalOrder(sortedFinal);
     setLap(totalLaps);
     setLapHistory(curHist);
     setQueuedPit(null);
     setFinalResult(enrichedResult);
-    setStage(enrichedResult.finishPos <= 3 && !enrichedResult.dnf ? 'PODIUM' : 'RESULTS');
+    setShowPodiumInline(enrichedResult.finishPos <= 3 && !enrichedResult.dnf);
+    setStage('RESULTS');
+    soundFX.achievement();
+  };
+
+  const handleConfirmSimulateFromStart = () => {
+    soundFX.click();
+    setShowSimConfirm(false);
+    const baseGrid =
+      qualiGrid.length > 0
+        ? qualiGrid
+        : simulateQualifying(state, circuit, mainWeather, 'SEGURO', practiceBonus?.quali ?? 0, carSetup).grid;
+
+    let effectiveSprintOrder = sprintOrder;
+    let gridToUse: QualiEntry[] = baseGrid;
+    if (sprintWeekend) {
+      if (effectiveSprintOrder.length === 0) {
+        const sprintCmp: TireCompound =
+          sprintWeather === 'CHUVA_FORTE' ? 'CHUVA' : sprintWeather === 'GAROA' ? 'INTER' : 'MACIO';
+        const { sprintOrder: sOrder } = simulateSprintQuick({
+          state,
+          circuit,
+          grid: baseGrid,
+          weather: sprintWeather,
+          playerSetup: carSetup,
+          playerCompound: sprintCmp,
+          practiceBonus,
+          seed: state.seed + state.year * 193 + state.round * 61,
+        });
+        effectiveSprintOrder = sOrder;
+        setSprintOrder(sOrder);
+      }
+      gridToUse = effectiveSprintOrder.map((c) => {
+        const orig = baseGrid.find((q) => q.driverId === c.driverId);
+        if (orig) return orig;
+        return {
+          driverId: c.driverId,
+          name: c.name,
+          surname: c.surname,
+          teamId: c.teamId,
+          teamAbbr: c.abbr,
+          teamColor: c.teamColor,
+          isPlayer: c.isPlayer,
+          q1Sec: circuit.baseLapSec,
+          bestSec: circuit.baseLapSec,
+          s1: 0,
+          s2: 0,
+          s3: 0,
+        };
+      });
+    }
+
+    const sim = simulateFullRaceFair({
+      state,
+      circuit,
+      grid: gridToUse,
+      weather: mainWeather,
+      startingCompound: mainStartingCompound,
+      playerSetup: carSetup,
+      practiceBonus,
+      forecast,
+      seed: state.seed + state.year * 541 + state.round * 89,
+    });
+    const sprintIdx = effectiveSprintOrder.findIndex((c) => c.isPlayer);
+    const enrichedSimResult: RaceWeekendResult =
+      sprintWeekend && effectiveSprintOrder.length > 0 && sprintIdx >= 0
+        ? {
+            ...sim.result,
+            isSprintWeekend: true,
+            sprintFinishPos: sprintIdx + 1,
+            sprintPoints: effectiveSprintOrder[sprintIdx].dnf ? 0 : SPRINT_POINTS[sprintIdx] ?? 0,
+          }
+        : sim.result;
+
+    setQualiGrid(baseGrid);
+    setCars(sim.finalOrder);
+    setFinalOrder(sim.finalOrder);
+    setLap(mainTotalLaps);
+    setLapHistory(sim.lapHistory);
+    setSimSummaryLines(sim.summaryLines);
+    setMoralDelta(0);
+    setTrustDelta(0);
+    setTeamRelDelta(0);
+    setPerfectPitAchieved(false);
+    setActiveToast(null);
+    setActiveDuel(null);
+    setActiveRadio(null);
+    setFinalResult(enrichedSimResult);
+    setShowPodiumInline(enrichedSimResult.finishPos <= 3 && !enrichedSimResult.dnf);
+    setStage('RESULTS');
     soundFX.achievement();
   };
 
@@ -886,6 +1457,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
     const mechBonus = ((team.staff[2]?.rating ?? 75) - 70) * 0.02;
     const stopTime = Math.max(1.88, Number((2.05 + distFromCenter * 0.048 - mechBonus).toFixed(2)));
     if (stopTime < 2.1) setPerfectPitAchieved(true);
+    setPitStopTimes((prev) => [...prev, stopTime]);
     setQueuedPit({ compound: selectedCompound, stopSec: stopTime });
     setShowPitModal(false);
     if (wasAutoBeforeModalRef.current) {
@@ -896,7 +1468,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
       `Parada agendada (${selectedCompound})! Execução estimada dos mecânicos: ${stopTime.toFixed(2)}s.`,
       ...prev,
     ]);
-    soundFX.click();
+    soundFX.pitGun();
   };
 
   const handleDuelChoice = (choice: 'MOVE' | 'WAIT' | 'UNDERCUT') => {
@@ -925,24 +1497,46 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
       } else if (state.player.traits.includes('Muro de Aço')) {
         traitBonus += 0.1;
       }
-      const success = rng() < 0.45 + skill * 0.045 + traitBonus;
+      const successProb =
+        typeof activeDuel.estimatedSuccessPct === 'number'
+          ? activeDuel.estimatedSuccessPct / 100
+          : Math.min(0.9, Math.max(0.2, 0.45 + skill * 0.045 + traitBonus));
+      const success = rng() < successProb;
+      const winLines = [
+        `Manobra limpa por dentro contra ${activeDuel.opponentName} (-1.0s)!`,
+        `Você atrasou a freada e passou ${activeDuel.opponentName} com autoridade (-1.0s)!`,
+        `Traçado impecável na saída de curva sobre ${activeDuel.opponentName} (-1.0s)!`,
+      ];
+      const failLines = [
+        `${activeDuel.opponentName} fechou a porta na freada — você perdeu embalo (+1.1s).`,
+        `Saída de curva destracionada disputando com ${activeDuel.opponentName} (+1.1s).`,
+        `Sem espaço no contorno externo contra ${activeDuel.opponentName}, teve que aliviar (+1.1s).`,
+        `Bloqueio firme de ${activeDuel.opponentName} custou tempo valioso (+1.1s).`,
+      ];
+      const lineIdx = Math.abs(activeDuel.lap + activeDuel.opponentName.length);
       if (success) {
         deltaSec = -1.0;
-        msg = `Manobra brilhante! Você superou o duelo contra ${activeDuel.opponentName} (-1.0s)!`;
+        msg = winLines[lineIdx % winLines.length];
         setMoralDelta((m) => m + 3);
       } else {
         deltaSec = 1.1;
-        msg = `Freada no limite com ${activeDuel.opponentName} — você perde tempo na saída (+1.1s).`;
+        msg = failLines[lineIdx % failLines.length];
       }
     } else if (choice === 'WAIT') {
       deltaSec = 0.25;
       waitPreserve = true;
-      msg = `Você segurou o ataque, cedeu +0.25s mas preservou pneus (+3%) e bateria ERS (+10%).`;
-    } else {
+      msg = tierFeat.hasErs
+        ? 'Você segurou o ataque, cedeu +0.25s mas preservou pneus (+3%) e bateria ERS (+10%).'
+        : 'Você segurou o ataque, cedeu +0.25s mas preservou pneus (+3%).';
+    } else if (tierFeat.hasPitStop) {
       setShowPitModal(true);
-      setTicker((prev) => [`Estratégia de undercut acionada! Escolha seus pneus no box.`, ...prev]);
+      setTicker((prev) => ['Estratégia de undercut acionada! Escolha seus pneus no box.', ...prev]);
       setActiveDuel(null);
       return;
+    } else {
+      deltaSec = 0.25;
+      waitPreserve = true;
+      msg = 'Você recuou para preparar o próximo ataque (+0.25s).';
     }
 
     setCars((prev) => {
@@ -1003,6 +1597,28 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
     }
   };
 
+  const handleToastAction = (opt: RadioPrompt['options'][number]) => {
+    setMoralDelta((m) => m + opt.moralDelta);
+    setTrustDelta((t) => t + opt.trustDelta);
+    setTeamRelDelta((r) => r + opt.teamRelDelta);
+
+    if (activeToast?.kind === 'TEAM_ORDER' && opt.action === 'PUSH_HARD') {
+      setIgnoredTeamOrder(true);
+    }
+    if (opt.action === 'BOX_NOW') {
+      wasAutoBeforeModalRef.current = autoPlaying;
+      setAutoPlaying(false);
+      setShowPitModal(true);
+    } else if (opt.action === 'PUSH_HARD') {
+      setPaceMode('ATACAR');
+    } else if (opt.action === 'HOLD_POS') {
+      setPaceMode('POUPAR');
+    }
+    setTicker((prev) => [`${activeToast?.sender ?? 'Rádio'}: "${opt.label}"`, ...prev]);
+    setActiveToast(null);
+    soundFX.click();
+  };
+
   const canOrderSwap = useMemo(() => {
     if (swapOrderUsed || isRunningSprint || stage !== 'RACE' || lap >= totalLaps) return null;
     if (state.player.role !== 'Primeiro Piloto' && !state.player.isTeamOwner) return null;
@@ -1059,24 +1675,23 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
     soundFX.click();
   };
 
-  // Initial/per-lap SVG car coordinates along circuit (DOM transforms updated via ref between laps)
+  // Initial/per-lap SVG car coordinates from precomputed track geometry (zero DOM getPointAtLength)
   const carDots = useMemo(() => {
-    if (!pathRef.current || cars.length === 0) return [];
+    if (!trackCache || cars.length === 0) return [];
     const leaderTime = cars[0]?.totalTimeSec ?? 0;
     const progress = lapProgressRef.current;
     return cars.map((c, idx) => {
       if (c.dnf) return null;
       const gapOffset = Math.min(0.82, Math.max(0, c.totalTimeSec - leaderTime) * 0.012);
       const frac = (((progress - gapOffset - idx * 0.006) % 1) + 1) % 1;
-      const len = Math.max(0, Math.min(trackLength, frac * trackLength));
-      const pt = pathRef.current!.getPointAtLength(len);
+      const pt = interpolateTrackPoint(trackCache, frac);
       return {
         car: c,
         x: pt.x,
         y: pt.y,
       };
     });
-  }, [cars, trackLength]);
+  }, [cars, trackCache]);
 
   const playerCar = cars.find((c) => c.isPlayer);
   const fastestLapCarId = useMemo(() => {
@@ -1094,8 +1709,8 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
   return (
     <div className={`min-h-screen bg-[#08090C] text-white p-3 sm:p-6 ${shakeScreen ? 'animate-shake' : ''}`}>
       <div className="max-w-[1440px] mx-auto">
-        {/* Top Weekend Header (Hero Card) */}
-        <div className="apex-hero-card px-4 sm:px-5 py-3.5 mb-4 sm:mb-5 flex flex-wrap items-center justify-between gap-3">
+        {/* Top Weekend Header */}
+        <div className="pb-3.5 mb-4 sm:mb-5 border-b border-white/[0.09] flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <TeamBadge team={team} size="md" />
             <div className="min-w-0">
@@ -1104,15 +1719,15 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                 <span>·</span>
                 <span className="truncate">{circuit.name}</span>
               </div>
-              <h2 className="font-display text-2xl font-extrabold text-white truncate">
-                {circuit.flag} {circuit.gpName}
+              <h2 className="font-display text-3xl font-medium text-white leading-tight">
+                {circuit.flag} {eventTitle}
               </h2>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
             {sprintWeekend && (
-              <span className="px-2.5 py-1.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold">
+              <span className="px-2.5 py-1.5 rounded-full bg-white/[0.08] text-white border border-white/20 font-bold">
                 {isRunningSprint ? 'CORRIDA SPRINT' : 'FIM DE SEMANA SPRINT'}
               </span>
             )}
@@ -1137,25 +1752,42 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                       ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
                       : flag === 'VERMELHA'
                         ? 'bg-red-600/25 text-red-300 border border-red-500/50'
-                        : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                        : 'bg-white/[0.08] text-white border border-white/20'
                   }`}
                 >
                   {flag === 'SC' ? 'SAFETY CAR' : flag === 'VSC' ? 'VSC' : `BANDEIRA ${flag}`}
                 </div>
               </>
             )}
+            {onToggleSound && (
+              <button
+                type="button"
+                onClick={onToggleSound}
+                aria-label={soundEnabled ? 'Silenciar áudio' : 'Ativar áudio'}
+                className="min-w-[40px] min-h-[40px] rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 flex items-center justify-center text-slate-200 cursor-pointer"
+                title={soundEnabled ? 'Silenciar áudio' : 'Ativar áudio'}
+              >
+                {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-slate-400" />}
+              </button>
+            )}
           </div>
         </div>
 
-        {/* ==================== 1. PRACTICE ==================== */}
-        {stage === 'PRACTICE' && (
-          <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="apex-card p-5 sm:p-8 max-w-4xl mx-auto">
-            <div className="flex flex-wrap items-start justify-between gap-4">
+        {/* ==================== 1. SINGLE-SCREEN QUALI & OPTIONAL SETUP ==================== */}
+        {stage === 'QUALI_SETUP' && (
+          <div className="apex-slide-up apex-card p-5 sm:p-7 max-w-4xl mx-auto space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold">Sexta-Feira · Treinos Livres</span>
-                <h3 className="font-display text-3xl font-bold text-white mt-1 mb-2">
-                  Escolha o Programa de Testes
+                <span className="text-xs text-slate-400 font-medium">
+                  Classificação · Decisão Única
+                </span>
+                <h3 className="font-display text-3xl font-extrabold text-white mt-0.5">
+                  Configure a Volta e o Pneu
                 </h3>
+                <p className="text-xs text-slate-300 mt-1 flex items-center gap-1.5">
+                  <CloudRain className="w-3.5 h-3.5 text-slate-200 shrink-0" />
+                  <span>{forecast.headline}</span>
+                </p>
               </div>
               {onCancel && (
                 <button
@@ -1163,335 +1795,357 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                   onClick={onCancel}
                   className="min-h-[44px] px-4 py-2 rounded-lg bg-white/5 hover:bg-white/10 active:scale-[0.97] text-xs font-semibold text-slate-200 cursor-pointer"
                 >
-                  Voltar ao Paddock
+                  Voltar ao paddock
                 </button>
               )}
             </div>
-            <p className="text-sm text-slate-300 mb-4">
-              Cada programa de pista gera dados específicos para o fim de semana em {circuit.city}.
-            </p>
 
-            {/* Previsão do Tempo com Incerteza */}
-            <div className="mb-5 p-4 rounded-xl bg-white/[0.04] border border-white/10 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 text-sm text-slate-200">
-                <CloudRain className="w-5 h-5 text-sky-400 shrink-0" />
-                <span>
-                  <strong className="text-white">Previsão da Prova:</strong> {forecast.headline}
+            {/* Primary Quali Choices (1 screen) */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* Risk */}
+              <div className="p-4 rounded-xl bg-black/30 border border-white/10 space-y-2.5">
+                <span className="text-xs font-medium text-slate-400 block">
+                  1. Ritmo da Volta
                 </span>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setQualiRisk('SEGURO')}
+                    className={`min-h-[76px] p-3 rounded-lg border text-left active:scale-[0.98] cursor-pointer ${
+                      qualiRisk === 'SEGURO'
+                        ? 'bg-emerald-500/15 border-emerald-400/60 text-white'
+                        : 'bg-white/[0.03] border-white/10 text-slate-300'
+                    }`}
+                  >
+                    <Shield className="w-4 h-4 text-emerald-400 mb-1.5" />
+                    <div className="text-sm font-bold">Volta Segura</div>
+                    <div className="text-xs text-slate-300">Sem risco de erro</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQualiRisk('ARRISCADO')}
+                    className={`min-h-[76px] p-3 rounded-lg border text-left active:scale-[0.98] cursor-pointer ${
+                      qualiRisk === 'ARRISCADO'
+                        ? 'bg-red-600/20 border-red-400/60 text-white'
+                        : 'bg-white/[0.03] border-white/10 text-slate-300'
+                    }`}
+                  >
+                    <Flame className="w-4 h-4 text-red-400 mb-1.5" />
+                    <div className="text-sm font-bold">Arriscada</div>
+                    <div className="text-xs text-slate-300">Até -0.36s ou erro</div>
+                  </button>
+                </div>
               </div>
-              <span className="text-xs font-mono-num text-slate-400">
-                Precisão estimada ~75%
-              </span>
+
+              {/* Release timing */}
+              <div className="p-4 rounded-xl bg-black/30 border border-white/10 space-y-2.5">
+                <span className="text-xs font-medium text-slate-400 block">
+                  2. Momento de Sair
+                </span>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      ['INICIO', 'Início', 'Pista limpa'],
+                      ['LIMPA', 'Janela', 'Equilíbrio'],
+                      ['FINAL', 'Final', '+Aderência / tráfego'],
+                    ] as const
+                  ).map(([val, lbl, sub]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setReleaseTiming(val)}
+                      className={`min-h-[76px] p-2.5 rounded-lg border text-left active:scale-[0.98] cursor-pointer ${
+                        releaseTiming === val
+                          ? 'bg-white/15 border-white text-white'
+                          : 'bg-white/[0.03] border-white/10 text-slate-300'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">{lbl}</div>
+                      <div className="text-xs text-slate-400 mt-1 leading-tight">{sub}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
-            {/* Acerto do Carro (Setup: 3 Sliders) */}
-            <div className="mb-6 p-4 sm:p-5 rounded-xl bg-black/30 border border-white/10 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h4 className="text-sm font-bold text-white flex items-center gap-2">
-                    <SlidersHorizontal className="w-4 h-4" style={{ color: team.primaryColor }} />
-                    Acerto do Carro (Setup)
-                  </h4>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Ajuste antes da classificação. Trava em Parc Fermé após a quali.
-                  </p>
+            {/* Starting tire selector (main race) */}
+            <div className="p-4 rounded-xl bg-black/30 border border-white/10 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium text-slate-400">
+                  {tierFeat.hasPitStop ? '3. Pneu de Largada (Prova Principal)' : '3. Pneu da Etapa'}
                 </div>
-                <button
-                  type="button"
-                  disabled={setupLocked}
-                  onClick={handleTestSetup}
-                  className="min-h-[44px] px-4 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-40 text-xs font-semibold text-white active:scale-[0.97] cursor-pointer"
-                >
-                  Testar Acerto no Treino ({setupTestCount})
-                </button>
+                <div className="text-xs text-slate-300 mt-0.5">
+                  {tierFeat.hasTwoCompoundRule && mainWeather === 'SECO'
+                    ? 'Obrigatório usar 2 compostos secos diferentes (+20s se descumprir).'
+                    : `Clima previsto: ${WEATHER_LABEL[mainWeather].text} · ${forecast.headline}`}
+                </div>
               </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {(
-                  [
-                    ['wing', 'Asa Aerodinâmica', 'Reta', 'Curva'],
-                    ['suspension', 'Suspensão', 'Macia', 'Dura'],
-                    ['brake', 'Balanço de Freio', 'Dianteiro', 'Traseiro'],
-                  ] as const
-                ).map(([key, title, leftLbl, rightLbl]) => {
-                  const fb = setupFeedback?.[key];
-                  const fbCls =
-                    fb === 'no ponto'
-                      ? 'text-emerald-300 bg-emerald-500/15 border-emerald-500/35'
-                      : fb === 'perto'
-                        ? 'text-amber-300 bg-amber-500/15 border-amber-500/35'
-                        : 'text-rose-300 bg-rose-500/15 border-rose-500/35';
+              <div className="flex flex-wrap items-center gap-2">
+                {(mainWeather === 'CHUVA_FORTE'
+                  ? (['CHUVA'] as TireCompound[])
+                  : mainWeather === 'GAROA'
+                    ? (['INTER'] as TireCompound[])
+                    : tierFeat.hasPitStop
+                      ? (['MACIO', 'MEDIO', 'DURO'] as TireCompound[])
+                      : (['MEDIO'] as TireCompound[])
+                ).map((cmp) => {
+                  const meta = COMPOUND_META[cmp];
+                  const active = mainStartingCompound === cmp;
                   return (
-                    <div key={key} className="p-3 rounded-lg bg-white/[0.03] border border-white/10 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-white">{title}</span>
-                        {fb && (
-                          <span className={`text-xs font-bold px-2 py-0.5 rounded border capitalize ${fbCls}`}>
-                            {fb}
-                          </span>
-                        )}
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        step={2}
-                        disabled={setupLocked}
-                        value={carSetup[key]}
-                        aria-label={title}
-                        onChange={(e) =>
-                          setCarSetup((prev) => ({ ...prev, [key]: Number(e.target.value) }))
-                        }
-                        className="w-full accent-[#E10600] cursor-pointer h-8"
-                      />
-                      <div className="flex items-center justify-between text-xs text-slate-400">
-                        <span>{leftLbl}</span>
-                        <span>{rightLbl}</span>
-                      </div>
-                    </div>
+                    <button
+                      key={cmp}
+                      type="button"
+                      onClick={() => {
+                        setMainStartingCompound(cmp);
+                        setStartingCompound(cmp);
+                      }}
+                      className={`min-h-[44px] px-3.5 py-2 rounded-lg border text-xs font-semibold flex items-center gap-2 active:scale-[0.97] cursor-pointer ${
+                        active ? 'bg-white/15 border-white text-white' : 'bg-white/[0.03] border-white/10 text-slate-300'
+                      }`}
+                    >
+                      <span
+                        className="w-5 h-5 rounded-full flex items-center justify-center text-xs font-bold text-black"
+                        style={{ backgroundColor: meta.color }}
+                      >
+                        {meta.short}
+                      </span>
+                      {meta.label}
+                    </button>
                   );
                 })}
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* Optional collapsible Setup & Practice Focus (zero mandatory click!) */}
+            <div className="rounded-xl border border-white/10 bg-white/[0.02] overflow-hidden">
               <button
                 type="button"
-                onClick={() => handleSelectPractice('SETUP')}
-                className="min-h-[120px] p-5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] active:scale-[0.98] border border-white/10 hover:border-white/25 text-left transition-all cursor-pointer"
+                onClick={() => setShowSetupDrawer((v) => !v)}
+                className="w-full min-h-[46px] px-4 py-2.5 flex items-center justify-between text-xs font-semibold text-slate-200 hover:bg-white/[0.04] cursor-pointer"
               >
-                <Wrench className="w-6 h-6 mb-3" style={{ color: team.primaryColor }} />
-                <h4 className="font-semibold text-base text-white">Acerto de Corrida</h4>
-                <p className="text-sm text-slate-300 mt-1.5 leading-relaxed">
-                  Equilibra suspensão e carga aerodinâmica para domingo.
-                </p>
-                <span className="inline-block mt-4 text-xs font-semibold text-emerald-400">
-                  +{practicePaceVal.toFixed(2)}s Ritmo de Corrida
+                <span className="flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4" style={{ color: team.primaryColor }} />
+                  Ajustar Setup &amp; Foco (Opcional) · Foco atual: {practiceChoice}
                 </span>
+                <span className="text-slate-400">{showSetupDrawer ? 'Ocultar' : 'Abrir'}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => handleSelectPractice('PNEUS')}
-                className="min-h-[120px] p-5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] active:scale-[0.98] border border-white/10 hover:border-white/25 text-left transition-all cursor-pointer"
-              >
-                <Timer className="w-6 h-6 mb-3 text-sky-400" />
-                <h4 className="font-semibold text-base text-white">Dados de Pneus</h4>
-                <p className="text-sm text-slate-300 mt-1.5 leading-relaxed">
-                  Stints longos com tanque cheio para mapear desgaste.
-                </p>
-                <span className="inline-block mt-4 text-xs font-semibold text-sky-400">
-                  -{Math.round(practiceTyreVal * 100)}% Desgaste de Borracha
-                </span>
-              </button>
+              {showSetupDrawer && (
+                <div className="p-4 border-t border-white/10 space-y-4">
+                  {shouldShowHint('setup') && (
+                    <div className="px-3 py-2 rounded-lg bg-white/[0.08] border border-white/20 flex items-center justify-between gap-2 text-xs text-slate-200">
+                      <span>Ajuste os 3 sliders e teste: quanto maior a confiança no engenheiro, mais preciso e direcional fica o feedback.</span>
+                      <button
+                        type="button"
+                        onClick={() => dismissHint('setup')}
+                        className="shrink-0 font-bold underline cursor-pointer"
+                      >
+                        Entendi
+                      </button>
+                    </div>
+                  )}
 
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          ['SETUP', 'Ritmo', Wrench],
+                          ['PNEUS', 'Pneus', Timer],
+                          ['QUALI', 'Quali', Zap],
+                        ] as const
+                      ).map(([prog, lbl, Icon]) => (
+                        <button
+                          key={prog}
+                          type="button"
+                          onClick={() => handleSelectPractice(prog)}
+                          className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold border flex items-center gap-1.5 cursor-pointer ${
+                            practiceChoice === prog
+                              ? 'bg-white/15 border-white text-white'
+                              : 'bg-white/[0.03] border-white/10 text-slate-300'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5" /> {lbl}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={setupLocked}
+                      onClick={handleTestSetup}
+                      className="min-h-[38px] px-3.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      Testar Acerto ({setupTestCount}) · Conf. {engTrust}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    {(
+                      [
+                        ['wing', 'Asa', 'Reta', 'Curva'],
+                        ['suspension', 'Suspensão', 'Macia', 'Dura'],
+                        ['brake', 'Freio', 'Diant.', 'Tras.'],
+                      ] as const
+                    ).map(([key, title, leftLbl, rightLbl]) => {
+                      const fb = setupFeedback?.[key];
+                      const dir = setupDirections[key];
+                      const fbCls =
+                        fb === 'no ponto'
+                          ? 'text-emerald-300 bg-emerald-500/15 border-emerald-500/35'
+                          : fb === 'perto'
+                            ? 'text-white bg-white/[0.08] border-white/20'
+                            : 'text-red-300 bg-white/[0.08] border-white/20';
+                      return (
+                        <div key={key} className="p-3 rounded-lg bg-black/30 border border-white/10 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-white">{title}</span>
+                            {fb && (
+                              <span className={`text-xs font-bold px-2 py-0.5 rounded border capitalize ${fbCls}`}>
+                                {fb}
+                              </span>
+                            )}
+                          </div>
+                          {dir && (
+                            <span className="text-xs font-mono text-slate-200 block">{dir}</span>
+                          )}
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={2}
+                            disabled={setupLocked}
+                            value={carSetup[key]}
+                            aria-label={title}
+                            onChange={(e) =>
+                              setCarSetup((prev) => ({ ...prev, [key]: Number(e.target.value) }))
+                            }
+                            className="w-full accent-[#E10600] cursor-pointer h-7"
+                          />
+                          <div className="flex items-center justify-between text-xs text-slate-400">
+                            <span>{leftLbl}</span>
+                            <span>{rightLbl}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5">
               <button
                 type="button"
-                onClick={() => handleSelectPractice('QUALI')}
-                className="min-h-[120px] p-5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] active:scale-[0.98] border border-white/10 hover:border-white/25 text-left transition-all cursor-pointer"
+                onClick={handleRunQuali}
+                className="flex-1 min-h-[52px] px-6 py-3.5 rounded-xl text-white font-display text-xl font-medium tracking-wide flex items-center justify-center gap-2 shadow-xl active:scale-[0.98] cursor-pointer"
+                style={{ backgroundColor: team.primaryColor }}
               >
-                <Zap className="w-6 h-6 mb-3 text-purple-400" />
-                <h4 className="font-semibold text-base text-white">Simulação de Quali</h4>
-                <p className="text-sm text-slate-300 mt-1.5 leading-relaxed">
-                  Voltas lançadas no limite com pouquíssimo combustível.
-                </p>
-                <span className="inline-block mt-4 text-xs font-semibold text-purple-400">
-                  +{practiceQualiVal.toFixed(2)}s em Classificação
-                </span>
+                <Zap className="w-5 h-5" />
+                Classificar
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSimConfirm(true)}
+                className="min-h-[52px] px-5 py-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.98] cursor-pointer"
+              >
+                <FastForward className="w-4 h-4" />
+                Simular corrida
               </button>
             </div>
-          </motion.div>
+          </div>
         )}
 
-        {/* ==================== 2. QUALI CHOICE ==================== */}
-        {stage === 'QUALI_CHOICE' && (
-          <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="apex-card p-5 sm:p-8 max-w-3xl mx-auto">
-            <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold">
-              Sábado · Classificação ({practiceChoice})
-            </span>
-            <h3 className="font-display text-3xl font-bold text-white mt-1 mb-2">
-              Estratégia da Volta Decisiva (Push Lap)
-            </h3>
-            <p className="text-sm text-slate-300 mb-6">
-              Como você vai atacar as zebras na sua tentativa final de Q1/Q2/Q3?
-            </p>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <button
-                type="button"
-                onClick={() => handleRunQuali('SEGURO')}
-                className="min-h-[110px] p-5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] active:scale-[0.98] border border-white/10 text-left cursor-pointer"
-              >
-                <Shield className="w-6 h-6 text-emerald-400 mb-3" />
-                <h4 className="font-semibold text-base text-white">Volta Limpa &amp; Segura</h4>
-                <p className="text-sm text-slate-300 mt-1">
-                  Margem de segurança nas zebras. Zero risco de erro ou volta deletada.
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleRunQuali('ARRISCADO')}
-                className="min-h-[110px] p-5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] active:scale-[0.98] border border-white/10 text-left cursor-pointer"
-              >
-                <Flame className="w-6 h-6 text-red-500 mb-3" />
-                <h4 className="font-semibold text-base text-white">Tudo no Limite (-0.18s potencial)</h4>
-                <p className="text-sm text-slate-300 mt-1">
-                  Ataca cada milímetro do muro. Pode render pole surpreendente, mas há risco de erro.
-                </p>
-              </button>
-            </div>
-          </motion.div>
-        )}
-
-        {/* ==================== 3. QUALI RESULTS (Q1 -> Q2 -> Q3 SUSPENSE) ==================== */}
-        {stage === 'QUALI_RUN' && (
-          <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="apex-card p-5 sm:p-8 max-w-5xl mx-auto">
-            <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
+        {/* ==================== 2. QUALI RESULT (SHORT SKIPPABLE REVEAL) ==================== */}
+        {stage === 'QUALI_RESULT' && (
+          <div className="apex-slide-up apex-card p-5 sm:p-7 max-w-4xl mx-auto space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold">
-                  {qualiPhaseLabel === 'Q1'
-                    ? 'Sessão Q1 Concluída · Corte dos eliminados no Q1'
-                    : qualiPhaseLabel === 'Q2'
-                      ? 'Sessão Q2 Concluída · Definindo Top 10 do Q3'
-                      : 'Sessão Q3 Concluída · Pole Position Definida'}
+                <span className="text-xs text-slate-400 font-medium">
+                  Grid Oficial · {qualiReleaseNote}
                 </span>
-                <h3 className="font-display text-3xl font-bold text-white">
-                  {qualiPhaseLabel === 'Q3' ? 'Grid de Largada Oficial' : `Classificação ${qualiPhaseLabel}`}
+                <h3 className="font-display text-3xl font-extrabold text-white mt-0.5">
+                  {qualiRevealPct < 100
+                    ? `Calculando Q1/Q2/Q3... (${qualiRevealPct}%)`
+                    : (() => {
+                        const pIdx = qualiGrid.findIndex((g) => g.isPlayer);
+                        return pIdx === 0 ? 'POLE POSITION!' : `Você larga em P${pIdx + 1}`;
+                      })()}
                 </h3>
-                {qualiPhaseLabel === 'Q3' && qualiErrorMsg && (
-                  <p className="text-xs text-amber-400 mt-1">{qualiErrorMsg}</p>
+                {qualiErrorMsg && qualiRevealPct >= 100 && (
+                  <p className="text-xs text-white mt-1">{qualiErrorMsg}</p>
                 )}
               </div>
 
-              {qualiPhaseLabel === 'Q1' ? (
+              {qualiRevealPct < 100 ? (
                 <button
                   type="button"
                   onClick={() => {
-                    soundFX.click();
-                    setQualiPhaseLabel('Q2');
+                    clearAllTimers();
+                    setQualiRevealPct(100);
                   }}
-                  className="w-full sm:w-auto min-h-[48px] px-6 py-3 rounded-lg text-white font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.97] cursor-pointer"
-                  style={{ backgroundColor: team.primaryColor }}
+                  className="min-h-[44px] px-4 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-white cursor-pointer"
                 >
-                  Avançar para o Q2
-                </button>
-              ) : qualiPhaseLabel === 'Q2' ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFX.click();
-                    setQualiPhaseLabel('Q3');
-                  }}
-                  className="w-full sm:w-auto min-h-[48px] px-6 py-3 rounded-lg text-white font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.97] cursor-pointer"
-                  style={{ backgroundColor: team.primaryColor }}
-                >
-                  Avançar para o Q3
+                  Pular animação
                 </button>
               ) : sprintWeekend ? (
                 <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                   <button
                     type="button"
                     onClick={handleSimulateSprintQuick}
-                    className="flex-1 sm:flex-initial min-h-[48px] px-5 py-3 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.97] cursor-pointer"
+                    className="flex-1 sm:flex-initial min-h-[48px] px-5 py-3 rounded-lg text-white font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.97] cursor-pointer"
+                    style={{ backgroundColor: team.primaryColor }}
                   >
                     <FastForward className="w-4 h-4" />
-                    Simular Sprint Rápido
+                    Simular Sprint (Padrão)
                   </button>
                   <button
                     type="button"
                     onClick={() => startLightsOut(true)}
-                    className="flex-1 sm:flex-initial min-h-[48px] px-6 py-3 rounded-lg text-white font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.97] cursor-pointer"
-                    style={{ backgroundColor: team.primaryColor }}
+                    className="flex-1 sm:flex-initial min-h-[48px] px-5 py-3 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.97] cursor-pointer"
                   >
                     <Flag className="w-4 h-4" />
                     Correr Sprint ({sprintTotalLaps}v)
                   </button>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => startLightsOut(false)}
-                  className="w-full sm:w-auto min-h-[48px] px-6 py-3 rounded-lg text-white font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.97] cursor-pointer"
-                  style={{ backgroundColor: team.primaryColor }}
-                >
-                  <Flag className="w-4 h-4" />
-                  Ir para o Grid de Largada
-                </button>
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => startLightsOut(false)}
+                    className="flex-1 sm:flex-initial min-h-[48px] px-7 py-3 rounded-lg text-white font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.97] cursor-pointer"
+                    style={{ backgroundColor: team.primaryColor }}
+                  >
+                    <Flag className="w-4 h-4" />
+                    Largar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowSimConfirm(true)}
+                    className="flex-1 sm:flex-initial min-h-[48px] px-5 py-3 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.97] cursor-pointer"
+                  >
+                    <FastForward className="w-4 h-4" />
+                    Simular corrida
+                  </button>
+                </div>
               )}
             </div>
 
-            {/* Starting compound selector revealed once Grid is set in Q3 */}
-            {qualiPhaseLabel === 'Q3' && (
-              <div className="mb-4 p-4 rounded-xl bg-white/[0.03] border border-white/10 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className="text-sm font-semibold text-white">Composto de Largada</div>
-                  <div className="text-xs text-slate-300 mt-0.5">
-                    {state.tier !== 'KART' && weather === 'SECO'
-                      ? 'Regra oficial: obrigatório usar pelo menos 2 compostos secos diferentes na corrida (+20s se descumprir).'
-                      : `Clima previsto para a largada: ${WEATHER_LABEL[weather].text}.`}
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {(weather === 'CHUVA_FORTE'
-                    ? (['CHUVA'] as TireCompound[])
-                    : weather === 'GAROA'
-                      ? (['INTER'] as TireCompound[])
-                      : (['MACIO', 'MEDIO', 'DURO'] as TireCompound[])
-                  ).map((cmp) => {
-                    const meta = COMPOUND_META[cmp];
-                    const active = startingCompound === cmp;
-                    return (
-                      <button
-                        key={cmp}
-                        type="button"
-                        onClick={() => setStartingCompound(cmp)}
-                        className={`min-h-[44px] px-3.5 py-2 rounded-lg border text-xs font-semibold flex items-center gap-2 active:scale-[0.97] transition-all cursor-pointer ${
-                          active ? 'bg-white/15 border-white text-white' : 'bg-white/[0.03] border-white/10 text-slate-300'
-                        }`}
-                      >
-                        <span
-                          className="w-5 h-5 rounded-full flex items-center justify-center text-xs font-bold text-black"
-                          style={{ backgroundColor: meta.color }}
-                        >
-                          {meta.short}
-                        </span>
-                        {meta.label}
-                      </button>
-                    );
-                  })}
-                </div>
+            {/* Compact animated reveal bar */}
+            {qualiRevealPct < 100 && (
+              <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                <div
+                  className="h-full transition-all duration-200"
+                  style={{ width: `${qualiRevealPct}%`, backgroundColor: team.primaryColor }}
+                />
               </div>
             )}
 
-            <div className="rounded-xl border border-white/10 bg-black/25 divide-y divide-white/[0.08] max-h-[430px] overflow-y-auto">
-              {displayedQualiList.map((q, idx) => {
-                const shownTime =
-                  qualiPhaseLabel === 'Q1'
-                    ? q.q1Sec
-                    : qualiPhaseLabel === 'Q2'
-                      ? q.q2Sec ?? q.q1Sec
-                      : q.bestSec;
-
-                const statusText =
-                  qualiPhaseLabel === 'Q1'
-                    ? q.eliminatedIn === 'Q1'
-                      ? 'Eliminado Q1'
-                      : 'Classificado Q2'
-                    : qualiPhaseLabel === 'Q2'
-                      ? q.eliminatedIn === 'Q1'
-                        ? 'Caiu no Q1'
-                        : q.eliminatedIn === 'Q2'
-                          ? 'Eliminado Q2'
-                          : 'Avança ao Q3'
-                      : q.eliminatedIn
-                        ? `Caiu no ${q.eliminatedIn}`
-                        : 'Q3';
-
-                return (
+            <div className="rounded-xl border border-white/10 bg-black/25 divide-y divide-white/[0.08] max-h-[380px] overflow-y-auto">
+              {qualiGrid
+                .slice(0, Math.max(1, Math.ceil((qualiGrid.length * qualiRevealPct) / 100)))
+                .map((q, idx) => (
                   <div
                     key={q.driverId}
-                    className={`flex items-center justify-between px-4 py-3 gap-3 ${
+                    className={`flex items-center justify-between px-4 py-2.5 gap-3 ${
                       q.isPlayer ? 'bg-white/[0.1]' : ''
                     }`}
                   >
@@ -1499,7 +2153,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                       <span className="font-mono-num text-[13px] font-bold w-7 text-slate-300 shrink-0">
                         P{idx + 1}
                       </span>
-                      <span className="w-1.5 h-6 rounded-full shrink-0" style={{ backgroundColor: q.teamColor }} />
+                      <span className="w-1.5 h-5 rounded-full shrink-0" style={{ backgroundColor: q.teamColor }} />
                       <div className="min-w-0">
                         <div className="text-sm font-semibold text-white truncate">
                           {q.name}{' '}
@@ -1510,32 +2164,25 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                           )}
                         </div>
                         <div className="text-xs text-slate-400 font-mono-num">
-                          {qualiPhaseLabel === 'Q1'
-                            ? `Volta Q1 · ${q.teamAbbr}`
-                            : `S1 ${q.s1.toFixed(1)} · S2 ${q.s2.toFixed(1)} · S3 ${q.s3.toFixed(1)}`}
+                          {q.teamAbbr} · {q.eliminatedIn ? `Caiu ${q.eliminatedIn}` : 'Q3'}
                         </div>
                       </div>
                     </div>
-
-                    <div className="text-right shrink-0">
-                      <div className="font-mono-num text-[13px] font-bold text-white">
-                        {formatLapTime(shownTime)}
-                      </div>
-                      <div className="text-xs text-slate-400">{statusText}</div>
+                    <div className="font-mono-num text-[13px] font-bold text-white shrink-0">
+                      {formatLapTime(q.bestSec)}
                     </div>
                   </div>
-                );
-              })}
+                ))}
             </div>
-          </motion.div>
+          </div>
         )}
 
         {/* ==================== 3.5. SPRINT RESULTS (SETS MAIN RACE GRID) ==================== */}
         {stage === 'SPRINT_RESULTS' && sprintOrder.length > 0 && (
-          <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="apex-hero-card p-5 sm:p-8 max-w-5xl mx-auto">
+          <div className="apex-slide-up apex-hero-card p-5 sm:p-8 max-w-5xl mx-auto">
             <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
               <div>
-                <span className="text-xs uppercase tracking-wider font-bold text-amber-300">
+                <span className="text-xs font-medium text-white">
                   Corrida Sprint Concluída · {sprintTotalLaps} voltas · Pontos 8–1
                 </span>
                 <h3 className="font-display text-3xl sm:text-4xl font-extrabold text-white mt-0.5">
@@ -1574,7 +2221,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                           {c.name} {c.isPlayer && <span className="text-xs font-bold" style={{ color: team.primaryColor }}>· VOCÊ</span>}
                         </div>
                         <div className="text-xs text-slate-400">
-                          {c.dnf ? `Abandono (${c.dnfReason})` : idx === 0 ? 'Vencedor da Sprint' : `+${c.gapToLeaderSec.toFixed(1)}s`}
+                          {c.dnf ? `Abandono (${c.dnfReason})` : idx === 0 ? 'Vencedor da Sprint' : formatGapToLeader(c)}
                         </div>
                       </div>
                     </div>
@@ -1585,22 +2232,22 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                 );
               })}
             </div>
-          </motion.div>
+          </div>
         )}
 
-        {/* ==================== 4. LIGHTS OUT ==================== */}
+        {/* ==================== 4. INTERACTIVE LIGHTS OUT ==================== */}
         {stage === 'LIGHTS_OUT' && (
-          <div className="apex-card p-10 max-w-2xl mx-auto text-center my-8">
-            <p className="text-xs uppercase tracking-widest text-slate-400 mb-6">
-              Procedimento de Largada · {circuit.gpName}
+          <div className="apex-card p-8 sm:p-10 max-w-2xl mx-auto text-center my-6 space-y-6">
+            <p className="text-xs font-medium text-slate-400">
+              {isRunningSprint ? 'Largada Sprint (isolada)' : 'Largada'} · {eventTitle}
             </p>
-            <div className="inline-flex items-center gap-4 px-8 py-6 rounded-3xl bg-black/80 border border-white/15 shadow-2xl">
+            <div className="inline-flex items-center gap-3 sm:gap-4 px-6 sm:px-8 py-5 rounded-3xl bg-black/80 border border-white/15 shadow-2xl">
               {[1, 2, 3, 4, 5].map((n) => {
                 const lit = !lightsGoneOut && lightsCount >= n;
                 return (
                   <div
                     key={n}
-                    className="w-10 h-10 sm:w-12 sm:h-12 rounded-full border-2 border-white/15 transition-all duration-150"
+                    className="w-9 h-9 sm:w-12 sm:h-12 rounded-full border-2 border-white/15 transition-all duration-100"
                     style={{
                       backgroundColor: lit ? '#E10600' : '#1A1C22',
                       boxShadow: lit ? '0 0 26px #E10600' : 'none',
@@ -1609,9 +2256,43 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                 );
               })}
             </div>
-            <h3 className="font-display text-4xl font-extrabold text-white mt-7">
-              {lightsGoneOut ? 'LUZES APAGADAS! LARGOU!' : 'Mantenha o giro do motor...'}
-            </h3>
+
+            <div className="space-y-1">
+              <h3 className="font-display text-3xl sm:text-4xl font-extrabold text-white">
+                {reactionBanner
+                  ? reactionBanner
+                  : lightsGoneOut
+                    ? 'AGORA! TOQUE PARA LARGAR!'
+                    : 'Aguarde as luzes apagarem...'}
+              </h3>
+              {!reactionBanner && (
+                <p className="text-xs text-slate-400">
+                  Toque rápido após apagar = bônus de largada. Antes de apagar = saída do pit lane.
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                disabled={Boolean(reactionBanner)}
+                onClick={handlePlayerLaunchTap}
+                className={`min-h-[56px] px-10 rounded-xl font-display text-2xl font-medium tracking-wide active:scale-[0.95] transition-colors cursor-pointer disabled:opacity-50 ${
+                  lightsGoneOut
+                    ? 'bg-emerald-500 text-black shadow-[0_0_24px_rgba(16,185,129,0.5)]'
+                    : 'bg-red-600/85 hover:bg-red-600 text-white'
+                }`}
+              >
+                {lightsGoneOut ? 'LARGAR! (ESPAÇO)' : 'LARGAR'}
+              </button>
+              <button
+                type="button"
+                onClick={handleSkipLightsOut}
+                className="min-h-[56px] px-5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-slate-200 active:scale-[0.97] cursor-pointer"
+              >
+                Pular largada
+              </button>
+            </div>
           </div>
         )}
 
@@ -1621,7 +2302,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
             {/* Timing Tower (order-2 on mobile, left on desktop) */}
             <div className="order-2 lg:order-1 lg:col-span-5 apex-card p-4 flex flex-col max-h-[640px]">
               <div className="flex items-center justify-between mb-3 px-1">
-                <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold">
+                <span className="text-xs text-slate-400 font-medium">
                   Classificação Ao Vivo
                 </span>
                 <span className="text-xs font-mono-num text-slate-300">Volta {lap}/{totalLaps}</span>
@@ -1639,7 +2320,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                       } ${c.dnf ? 'opacity-45' : ''}`}
                     >
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-mono-num text-[13px] font-bold w-6 text-slate-300 shrink-0">
+                        <span className="font-mono-num text-sm font-bold w-6 text-slate-300 shrink-0">
                           {c.position}
                         </span>
                         <span className="w-1 h-5 rounded-full shrink-0" style={{ backgroundColor: c.teamColor }} />
@@ -1648,18 +2329,18 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                         </span>
                         {c.posDelta > 0 && <span className="text-emerald-400 text-xs font-mono-num">▲{c.posDelta}</span>}
                         {c.posDelta < 0 && <span className="text-red-400 text-xs font-mono-num">▼{Math.abs(c.posDelta)}</span>}
-                        {c.drsActive && (
+                        {tierFeat.hasDrs && c.drsActive && (
                           <span className="text-xs font-bold text-emerald-300 bg-emerald-500/20 px-1.5 py-0.5 rounded-full">
                             DRS
                           </span>
                         )}
-                        {c.inPit && (
-                          <span className="text-xs font-bold text-amber-300 bg-amber-500/20 px-1.5 py-0.5 rounded-full">
+                        {tierFeat.hasPitStop && c.inPit && (
+                          <span className="text-xs font-bold text-white bg-white/[0.08] px-1.5 py-0.5 rounded-full">
                             PIT
                           </span>
                         )}
                         {isFastest && (
-                          <span className="text-xs font-bold text-purple-300 bg-purple-500/25 px-1.5 py-0.5 rounded-full">
+                          <span className="text-xs font-bold text-white bg-white/[0.08] px-1.5 py-0.5 rounded-full">
                             VR
                           </span>
                         )}
@@ -1668,8 +2349,8 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                       <div className="flex items-center gap-2.5 shrink-0">
                         {!c.dnf ? (
                           <>
-                            <span className="font-mono-num text-[13px] text-slate-200 w-16 text-right">
-                              {c.position === 1 ? 'LÍDER' : `+${c.gapToLeaderSec.toFixed(1)}s`}
+                            <span className="font-mono-num text-sm text-slate-200 w-16 text-right">
+                              {formatGapToLeader(c)}
                             </span>
                             <div className="flex items-center gap-1.5">
                               <span
@@ -1685,7 +2366,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                                   style={{
                                     width: `${c.tyreHealth}%`,
                                     backgroundColor:
-                                      c.tyreHealth > 50 ? '#10B981' : c.tyreHealth > 25 ? '#F59E0B' : '#EF4444',
+                                      c.tyreHealth > 50 ? '#10B981' : c.tyreHealth > 25 ? '#FFFFFF' : '#EF4444',
                                   }}
                                 />
                               </div>
@@ -1703,45 +2384,189 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
 
             {/* Track Map + Controls + Ticker (order-1 on mobile, right on desktop) */}
             <div className="order-1 lg:order-2 lg:col-span-7 flex flex-col gap-4">
+              {/* Always-Visible Live Decision Telemetry Strip */}
+              {playerCar && !playerCar.dnf && (() => {
+                const pIdx = cars.findIndex((c) => c.isPlayer);
+                const carAhead = pIdx > 0 ? cars[pIdx - 1] : null;
+                const carBehind = pIdx >= 0 && pIdx < cars.length - 1 ? cars[pIdx + 1] : null;
+                const gapAhead =
+                  carAhead && !carAhead.dnf
+                    ? `${Math.max(0, playerCar.totalTimeSec - carAhead.totalTimeSec).toFixed(1)}s`
+                    : 'LÍDER';
+                const gapBehind =
+                  carBehind && !carBehind.dnf
+                    ? `+${Math.max(0, carBehind.totalTimeSec - playerCar.totalTimeSec).toFixed(1)}s`
+                    : '—';
+                const stintOf = (dId: string) => Math.max(0, lap - (stintStartLap[dId] ?? 0));
+                const estPitLoss = flag === 'SC' || flag === 'VSC' ? 11.0 : 21.0;
+                const projectedPos =
+                  cars.filter((c) => !c.dnf && !c.isPlayer && c.totalTimeSec < playerCar.totalTimeSec + estPitLoss)
+                    .length + 1;
+                const last3 = playerRecentLaps.slice(-3);
+                const lastLap = last3[last3.length - 1];
+                const avg3 = last3.length > 0 ? last3.reduce((s, v) => s + v, 0) / last3.length : 0;
+
+                return (
+                  <div className="apex-card p-3 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div>
+                      <div className="text-xs text-slate-400 font-semibold">Frente / Trás</div>
+                      <div className="text-sm font-mono-num font-bold text-white mt-0.5">
+                        {gapAhead} <span className="text-slate-500">/</span> {gapBehind}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-slate-400 font-semibold">Stint rivais</div>
+                      <div className="text-sm font-mono-num text-slate-200 mt-0.5 truncate">
+                        {carAhead && !carAhead.dnf
+                          ? `▲ ${stintOf(carAhead.driverId)}v ${COMPOUND_META[carAhead.compound].short}`
+                          : '▲ —'}{' '}
+                        <span className="text-slate-500">·</span>{' '}
+                        {carBehind && !carBehind.dnf
+                          ? `▼ ${stintOf(carBehind.driverId)}v ${COMPOUND_META[carBehind.compound].short}`
+                          : '▼ —'}
+                      </div>
+                    </div>
+                    {tierFeat.hasPitStop && (
+                      <div>
+                        <div className="text-xs text-slate-400 font-semibold">Se parar agora</div>
+                        <div
+                          className={`text-sm font-mono-num font-bold mt-0.5 ${
+                            projectedPos <= playerCar.position
+                              ? 'text-emerald-400'
+                              : projectedPos >= playerCar.position + 5
+                                ? 'text-red-400'
+                                : 'text-white'
+                          }`}
+                        >
+                          Volta em P{projectedPos}
+                        </div>
+                      </div>
+                    )}
+                    <div>
+                      <div className="text-xs text-slate-400 font-semibold">Última / Média 3V</div>
+                      <div className="text-sm font-mono-num text-white mt-0.5 truncate">
+                        {lastLap ? formatLapTime(lastLap) : '—'}{' '}
+                        <span className="text-slate-400 text-xs">{avg3 ? `(${formatLapTime(avg3)})` : ''}</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Immediate Player DNF Action Banner */}
+              {showPlayerDnfChoice && playerCar?.dnf && lap < totalLaps && (
+                <div className="apex-scale-in p-4 rounded-xl bg-red-600/15 border border-red-500/40 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-bold text-white">
+                      Abandono na volta {playerCar.dnfLap ?? lap} ({playerCar.dnfReason ?? 'falha mecânica'})
+                    </div>
+                    <p className="text-xs text-slate-300 mt-0.5">
+                      Você pode encerrar agora e ver o resultado ou assistir ao restante da prova.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPlayerDnfChoice(false);
+                        handleSkipRace();
+                      }}
+                      className="flex-1 sm:flex-initial min-h-[44px] px-4 rounded-lg bg-[#E10600] hover:bg-[#ff1c14] text-white text-xs font-bold cursor-pointer"
+                    >
+                      Ver resultado final
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPlayerDnfChoice(false);
+                        setAutoPlaying(true);
+                      }}
+                      className="flex-1 sm:flex-initial min-h-[44px] px-4 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-semibold cursor-pointer"
+                    >
+                      Assistir restante da prova
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Top-down SVG Track Canvas */}
               <div className="apex-card p-4 sm:p-5 relative overflow-hidden">
                 {weather !== 'SECO' && (
-                  <div className="absolute inset-0 pointer-events-none opacity-25 bg-[repeating-linear-gradient(115deg,transparent,transparent_12px,rgba(56,189,248,0.22)_13px,transparent_14px)]" />
+                  <div className="absolute inset-0 pointer-events-none opacity-25 bg-[repeating-linear-gradient(115deg,transparent,transparent_12px,rgba(255,255,255,0.14)_13px,transparent_14px)]" />
                 )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                   <div className="flex items-center gap-2">
                     <span className="text-xs text-slate-300 font-medium">Mapa da Pista ao Vivo</span>
                     {!autoPlaying && (
-                      <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300">
+                      <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-white/[0.08] text-white">
                         PAUSADO
                       </span>
                     )}
                   </div>
                   {playerCar && (
-                    <div className="flex flex-wrap items-center gap-3 text-[13px] font-mono-num">
-                      <span>Pneu: {Math.round(playerCar.tyreHealth)}%</span>
-                      <span>Comb.: {Math.round(playerCar.fuelKg)}%</span>
-                      <span className="flex items-center gap-1.5">
-                        <BatteryCharging className="w-4 h-4 text-sky-400" />
-                        <span>ERS: {Math.round(playerCar.ersPercent)}%</span>
-                        <span className="w-14 h-2 rounded-full bg-white/10 overflow-hidden inline-block">
-                          <span
-                            className="block h-full rounded-full transition-all duration-200"
-                            style={{
-                              width: `${playerCar.ersPercent}%`,
-                              backgroundColor:
-                                playerCar.ersPercent > 40 ? '#38BDF8' : playerCar.ersPercent > 15 ? '#F59E0B' : '#EF4444',
-                            }}
-                          />
-                        </span>
+                    <div className="flex flex-wrap items-center gap-3 text-sm font-mono-num">
+                      <span className={playerCar.tyreHealth < 30 ? 'text-red-400 font-bold' : ''}>
+                        Pneu: {Math.round(playerCar.tyreHealth)}%
                       </span>
+                      {typeof playerCar.tyreTempC === 'number' && (() => {
+                        const range = getIdealTyreTempRange(playerCar.compound, tierFeat.isKart);
+                        const over = playerCar.tyreTempC > range.max;
+                        const cold = playerCar.tyreTempC < range.min - 2;
+                        return (
+                          <span className={over ? 'text-red-400 font-bold' : cold ? 'text-slate-400' : 'text-slate-200'}>
+                            {Math.round(playerCar.tyreTempC)}°C
+                          </span>
+                        );
+                      })()}
+                      <span className="text-slate-300">Pista: {Math.round(trackRubber)}%</span>
+                      {playerCar.inSlipstream && (
+                        <span className="text-emerald-400 font-semibold">Vácuo</span>
+                      )}
+                      {(playerCar.carDamagePct ?? 0) > 0 && (
+                        <span className="text-red-400 font-semibold">
+                          {formatDamageAreaLabel(playerCar.damageArea)}: {playerCar.carDamagePct}%
+                        </span>
+                      )}
+                      {playerCar.mechanicalIssueLabel && (
+                        <span className="text-red-400 font-semibold">
+                          {playerCar.mechanicalIssueLabel}
+                        </span>
+                      )}
+                      {tierFeat.hasErs && (
+                        <span className="flex items-center gap-1.5">
+                          <BatteryCharging className="w-4 h-4 text-slate-200" />
+                          <span>ERS: {Math.round(playerCar.ersPercent)}%</span>
+                          <span className="w-14 h-2 rounded-full bg-white/10 overflow-hidden inline-block">
+                            <span
+                              className="block h-full rounded-full transition-all duration-200"
+                              style={{
+                                width: `${playerCar.ersPercent}%`,
+                                backgroundColor:
+                                  playerCar.ersPercent > 40 ? team.primaryColor : playerCar.ersPercent > 15 ? '#FFFFFF' : '#EF4444',
+                              }}
+                            />
+                          </span>
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>
+                {tierFeat.hasErs && shouldShowHint('ers') && (
+                  <div className="mb-2 px-3 py-1.5 rounded-lg bg-white/[0.08] border border-white/20 flex items-center justify-between gap-2 text-xs text-slate-200">
+                    <span>ERS recarrega em Colher e dá +0,18s/volta em Atacar até zerar a bateria.</span>
+                    <button
+                      type="button"
+                      onClick={() => dismissHint('ers')}
+                      className="shrink-0 font-bold underline cursor-pointer"
+                    >
+                      Ok
+                    </button>
+                  </div>
+                )}
                 {!isRunningSprint && (
                   <div className="mb-2 px-3 py-1.5 rounded-lg bg-white/[0.03] border border-white/10 text-xs text-slate-300 flex items-center gap-2">
-                    <CloudRain className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <CloudRain className="w-3.5 h-3.5 text-slate-200 shrink-0" />
                     <span className="truncate">{forecast.headline}</span>
                   </div>
                 )}
@@ -1756,7 +2581,6 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                     strokeLinejoin="round"
                   />
                   <path
-                    ref={pathRef}
                     d={circuit.svgPath}
                     fill="none"
                     stroke="#1D202A"
@@ -1834,35 +2658,37 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                       ))}
                     </div>
 
-                    {/* Separate 3-state ERS Control */}
-                    <div className="flex items-center gap-1.5 bg-white/[0.03] border border-white/10 p-1 rounded-lg">
-                      <span className="text-xs font-bold text-sky-300 px-2 flex items-center gap-1">
-                        <BatteryCharging className="w-3.5 h-3.5" />
-                        ERS
-                      </span>
-                      {(
-                        [
-                          ['COLHER', 'Colher', 'bg-emerald-600 text-white'],
-                          ['NEUTRO', 'Neutro', 'bg-white text-black'],
-                          ['ATACAR', 'Atacar', 'bg-sky-500 text-black'],
-                        ] as const
-                      ).map(([mode, label, activeCls]) => {
-                        const emptyBlock = mode === 'ATACAR' && (playerCar?.ersPercent ?? 0) <= 0;
-                        return (
-                          <button
-                            key={mode}
-                            type="button"
-                            disabled={Boolean(playerCar?.dnf) || lap >= totalLaps || emptyBlock}
-                            onClick={() => setErsMode(mode)}
-                            className={`min-h-[40px] px-3 rounded-lg text-xs font-bold active:scale-[0.97] disabled:opacity-40 cursor-pointer ${
-                              ersMode === mode ? activeCls : 'text-slate-300 hover:bg-white/10'
-                            }`}
-                          >
-                            {label}
-                          </button>
-                        );
-                      })}
-                    </div>
+                    {/* Separate 3-state ERS Control (F1 only) */}
+                    {tierFeat.hasErs && (
+                      <div className="flex items-center gap-1.5 bg-white/[0.03] border border-white/10 p-1 rounded-lg">
+                        <span className="text-xs font-bold text-slate-200 px-2 flex items-center gap-1">
+                          <BatteryCharging className="w-3.5 h-3.5" />
+                          ERS
+                        </span>
+                        {(
+                          [
+                            ['COLHER', 'Colher', 'bg-emerald-600 text-white'],
+                            ['NEUTRO', 'Neutro', 'bg-white text-black'],
+                            ['ATACAR', 'Atacar', 'bg-[var(--team-accent)] text-black'],
+                          ] as const
+                        ).map(([mode, label, activeCls]) => {
+                          const emptyBlock = mode === 'ATACAR' && (playerCar?.ersPercent ?? 0) <= 0;
+                          return (
+                            <button
+                              key={mode}
+                              type="button"
+                              disabled={Boolean(playerCar?.dnf) || lap >= totalLaps || emptyBlock}
+                              onClick={() => setErsMode(mode)}
+                              className={`min-h-[40px] px-3 rounded-lg text-xs font-bold active:scale-[0.97] disabled:opacity-40 cursor-pointer ${
+                                ersMode === mode ? activeCls : 'text-slate-300 hover:bg-white/10'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center justify-end gap-2">
@@ -1870,23 +2696,25 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                       <button
                         type="button"
                         onClick={handleOrderSwap}
-                        className="min-h-[40px] px-3 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 text-xs font-bold active:scale-[0.97] cursor-pointer"
+                        className="min-h-[40px] px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.08] border border-white/20 text-white text-xs font-bold active:scale-[0.97] cursor-pointer"
                       >
                         Ordenar Troca ({canOrderSwap.surname})
                       </button>
                     )}
-                    <button
-                      type="button"
-                      disabled={Boolean(playerCar?.dnf) || lap >= totalLaps}
-                      onClick={() => {
-                        wasAutoBeforeModalRef.current = autoPlaying;
-                        setAutoPlaying(false);
-                        setShowPitModal(true);
-                      }}
-                      className="min-h-[44px] px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 active:scale-[0.97] disabled:opacity-40 border border-white/25 text-white text-xs font-semibold cursor-pointer"
-                    >
-                      {queuedPit ? `Pit Agendado (${queuedPit.compound})` : 'Pit Stop (P)'}
-                    </button>
+                    {tierFeat.hasPitStop && (
+                      <button
+                        type="button"
+                        disabled={Boolean(playerCar?.dnf) || lap >= totalLaps}
+                        onClick={() => {
+                          wasAutoBeforeModalRef.current = autoPlaying;
+                          setAutoPlaying(false);
+                          setShowPitModal(true);
+                        }}
+                        className="min-h-[44px] px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 active:scale-[0.97] disabled:opacity-40 border border-white/25 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        {queuedPit ? `Pit Agendado (${queuedPit.compound})` : 'Pit Stop (P)'}
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -1928,10 +2756,10 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                       disabled={lap >= totalLaps}
                       onClick={handleSkipRace}
                       className="min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 active:scale-[0.97] disabled:opacity-40 text-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                      title="Simular até a bandeirada"
+                      title="Simular até a bandeirada (70% XP/RP)"
                     >
                       <FastForward className="w-3.5 h-3.5" />
-                      Pular
+                      Simular
                     </button>
                   </div>
                 </div>
@@ -1940,7 +2768,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
               {/* Commentary Ticker */}
               <div className="apex-card p-4 h-[195px] flex flex-col">
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold">
+                  <span className="text-xs text-slate-400 font-medium">
                     Direção de Prova &amp; Comentários
                   </span>
                   <Gauge className="w-4 h-4 text-slate-400" />
@@ -1962,75 +2790,190 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
           </div>
         )}
 
-        {/* ==================== 5.5. PODIUM CEREMONY (Top 3) ==================== */}
-        {stage === 'PODIUM' && finalResult && (
-          <PodiumCeremony
-            state={state}
-            circuit={circuit}
-            result={finalResult}
-            finalOrder={finalOrder.length > 0 ? finalOrder : cars}
-            accentColor={team.primaryColor}
-            animationsEnabled={animationsEnabled}
-            onContinue={() => setStage('RESULTS')}
-          />
-        )}
+        {/* ==================== 6. RACE RESULTS + INLINE PODIUM (1-2 TAPS TO HUB) ==================== */}
+        {(stage === 'RESULTS' || stage === 'PRESS') && finalResult && (() => {
+          const stNow = getDriverStandings(state);
+          const champRankNow = Math.max(1, stNow.findIndex((s) => s.driver.id === state.player.id) + 1);
+          const isTitleDecision =
+            state.round >= Math.max(0, state.calendar.length - 2) && champRankNow <= 3;
+          const hasPress =
+            !finalResult.simulated &&
+            shouldTriggerPressConference({
+              finishPos: finalResult.finishPos,
+              dnf: finalResult.dnf,
+              rivalControversy,
+              isTitleDecision,
+            });
+          const finishToHub = () => {
+            soundFX.stopAllAmbient();
+            clearWeekendSnapshot(state.saveSlotId);
+            onComplete({
+              result: finalResult,
+              finalOrder: finalOrder.length > 0 ? finalOrder : cars,
+              sprintOrder: sprintOrder.length > 0 ? sprintOrder : undefined,
+              practiceBonus,
+              moralDelta,
+              trustDelta,
+              teamRelDelta,
+              perfectPit: perfectPitAchieved,
+              ignoredTeamOrder,
+              teammateRelDelta,
+              swapOrderEvent,
+            });
+          };
 
-        {/* ==================== 6. RACE RESULTS & PODIUM ==================== */}
-        {(stage === 'RESULTS' || stage === 'PRESS') && finalResult && (
-          <motion.div
-            initial={{ opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="apex-hero-card p-5 sm:p-8 relative overflow-hidden"
-          >
-            {animationsEnabled && finalResult.finishPos <= 3 && (
-              <canvas
-                ref={confettiRef}
-                className="absolute inset-0 w-full h-full pointer-events-none z-0"
-              />
-            )}
+          // Real telemetry debrief: 3 concise lines explaining where time was gained or lost
+          const avgPit =
+            pitStopTimes.length > 0
+              ? pitStopTimes.reduce((s, v) => s + v, 0) / pitStopTimes.length
+              : 0;
+          const debriefLines: { label: string; text: string; tone: 'gain' | 'loss' | 'neutral' }[] = finalResult.simulated && simSummaryLines
+            ? [
+                {
+                  label: 'Resultado',
+                  tone: finalResult.dnf ? 'loss' : finalResult.finishPos < finalResult.gridPos ? 'gain' : finalResult.finishPos > finalResult.gridPos ? 'loss' : 'neutral',
+                  text: simSummaryLines[0] ?? `Largou em P${finalResult.gridPos} e terminou em P${finalResult.finishPos}.`,
+                },
+                {
+                  label: tierFeat.hasPitStop ? 'Paradas' : 'Estratégia',
+                  tone: 'neutral',
+                  text: simSummaryLines[1] ?? (tierFeat.hasPitStop ? 'Paradas gerenciadas automaticamente.' : 'Corrida direta sem paradas nos boxes.'),
+                },
+                {
+                  label: 'Resumo',
+                  tone: 'neutral',
+                  text: simSummaryLines[2] ?? 'Simulação concluída pelo motor oficial.',
+                },
+              ]
+            : [
+                {
+                  label: 'Largada',
+                  tone: startReactionDeltaSec < -0.1 ? 'gain' : startReactionDeltaSec > 0.2 ? 'loss' : 'neutral',
+                  text:
+                    startReactionDeltaSec >= 5
+                      ? 'Queimou a largada e saiu do pit lane (+6,0s perdidos).'
+                      : startReactionDeltaSec <= -0.5
+                        ? `Largada perfeita (${startReactionDeltaSec.toFixed(2)}s ganhos logo na saída).`
+                        : startReactionDeltaSec > 0.2
+                          ? `Reação lenta apagando as luzes (+${startReactionDeltaSec.toFixed(2)}s).`
+                          : finalResult.finishPos - finalResult.gridPos >= 3
+                            ? 'Largada neutra — perdeu terreno ao longo da corrida.'
+                            : 'Largada limpa, manteve o ritmo da primeira curva.',
+                },
+                ...(tierFeat.hasPitStop
+                  ? [
+                      {
+                        label: 'Pit stop',
+                        tone: (pitStopTimes.length > 0 && avgPit <= 2.35 ? 'gain' : avgPit > 3.1 ? 'loss' : 'neutral') as 'gain' | 'loss' | 'neutral',
+                        text:
+                          pitStopTimes.length === 0
+                            ? 'Nenhuma parada agendada durante a corrida.'
+                            : avgPit <= 2.35
+                              ? `${pitStopTimes.length} parada(s) afiada(s) — média de ${avgPit.toFixed(2)}s.`
+                              : `${pitStopTimes.length} parada(s) lenta(s) — média de ${avgPit.toFixed(2)}s (perda de ~${(avgPit - 2.2).toFixed(1)}s por box).`,
+                      },
+                    ]
+                  : [
+                      {
+                        label: 'Categoria',
+                        tone: 'neutral' as const,
+                        text: 'Corrida direta sem paradas nos boxes.',
+                      },
+                    ]),
+                {
+                  label: 'Pneu & Tráfego',
+                  tone: cliffLaps >= 3 || trafficLaps >= 5 ? 'loss' : minTyreHealth >= 40 && trafficLaps <= 2 ? 'gain' : 'neutral',
+                  text:
+                    cliffLaps >= 3
+                      ? `${cliffLaps} voltas com pneu abaixo de 30% (mínimo ${Math.round(minTyreHealth)}%) custaram ritmo no fim.`
+                      : trafficLaps >= 4
+                        ? `Preso em ar sujo por ${trafficLaps} voltas atrás de rivais próximos.`
+                        : `Desgaste controlado (mínimo ${Math.round(minTyreHealth)}%) e ${trafficLaps} volta(s) no tráfego.`,
+                },
+              ];
 
-            <div className="relative z-10">
-              <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
-                <div>
-                  <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold">
-                    Resultado Final · {circuit.gpName}
-                  </span>
-                  <h3 className="font-display text-4xl font-extrabold text-white mt-1">
-                    {finalResult.dnf
-                      ? `Abandono (${finalResult.dnfReason})`
-                      : finalResult.finishPos === 1
-                        ? 'VITÓRIA! P1 NO PÓDIO!'
-                        : `Você terminou em P${finalResult.finishPos} (+${finalResult.points} pts)`}
-                  </h3>
-                  <p className="text-sm text-slate-300 mt-1">
-                    Largada: P{finalResult.gridPos} · Piloto do Dia: {finalResult.driverOfTheDay}
-                    {finalResult.fastestLap &&
-                      (TIER_CONFIG[state.tier].fastestLapPoint
-                        ? ' · Volta Mais Rápida (+1 pt)'
-                        : ' · Volta Mais Rápida')}
-                  </p>
-                </div>
+          return (
+            <div className="space-y-4">
+              {showPodiumInline && (
+                <PodiumCeremony
+                  state={state}
+                  circuit={circuit}
+                  result={finalResult}
+                  finalOrder={finalOrder.length > 0 ? finalOrder : cars}
+                  accentColor={team.primaryColor}
+                  animationsEnabled={animationsEnabled}
+                  onContinue={() => setShowPodiumInline(false)}
+                />
+              )}
 
-                <button
-                  type="button"
-                  onClick={() => setStage('PRESS')}
-                  className="w-full sm:w-auto min-h-[48px] px-7 py-3.5 rounded-lg text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-xl active:scale-[0.97] cursor-pointer"
-                  style={{ backgroundColor: team.primaryColor }}
-                >
-                  <Sparkles className="w-4 h-4" />
-                  Ir para Coletiva de Imprensa
-                </button>
-              </div>
+              <div
+                className="apex-slide-up apex-hero-card p-5 sm:p-8 relative overflow-hidden"
+              >
+                {animationsEnabled && finalResult.finishPos <= 3 && (
+                  <canvas
+                    ref={confettiRef}
+                    className="absolute inset-0 w-full h-full pointer-events-none z-0"
+                  />
+                )}
+
+                <div className="relative z-10">
+                  <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+                    <div>
+                      <span className="text-xs text-slate-400 font-medium">
+                        Resultado Final · {eventTitle}
+                      </span>
+                      <h3 className="font-display text-4xl font-extrabold text-white mt-1">
+                        {finalResult.dnf
+                          ? `Abandono (${finalResult.dnfReason})`
+                          : finalResult.finishPos === 1
+                            ? 'VITÓRIA! P1 NO PÓDIO!'
+                            : `Você terminou em P${finalResult.finishPos} (+${finalResult.points} pts)`}
+                      </h3>
+                      <p className="text-sm text-slate-300 mt-1">
+                        Largada: P{finalResult.gridPos} · Piloto do Dia: {finalResult.driverOfTheDay}
+                        {finalResult.simulated && ' · Simulada (70% XP/RP)'}
+                        {finalResult.fastestLap &&
+                          (TIER_CONFIG[state.tier].fastestLapPoint
+                            ? ' · Volta Mais Rápida (+1 pt)'
+                            : ' · Volta Mais Rápida')}
+                      </p>
+                      {finalResult.simulated && simSummaryLines && (
+                        <div className="mt-3 space-y-1 border-l-2 pl-3 text-sm text-slate-200" style={{ borderColor: team.primaryColor }}>
+                          {simSummaryLines.map((ln, i) => (
+                            <div key={i}>{ln}</div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                      {hasPress && (
+                        <button
+                          type="button"
+                          onClick={() => setStage('PRESS')}
+                          className="flex-1 sm:flex-initial min-h-[48px] px-5 py-3 rounded-lg bg-white/10 hover:bg-white/15 border border-white/20 text-white font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.97] cursor-pointer"
+                        >
+                          <Sparkles className="w-4 h-4" />
+                          Coletiva (1 pergunta)
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={finishToHub}
+                        className="flex-1 sm:flex-initial min-h-[48px] px-7 py-3 rounded-lg text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-xl active:scale-[0.97] cursor-pointer"
+                        style={{ backgroundColor: team.primaryColor }}
+                      >
+                        Voltar ao paddock
+                      </button>
+                    </div>
+                  </div>
 
               {/* Podium Cards */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
                 {finalResult.podium.map((p) => (
-                  <motion.div
+                  <div
                     key={p.driverId}
-                    initial={{ opacity: 0, y: 20 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: p.pos * 0.12 }}
-                    className="p-5 rounded-xl bg-white/[0.05] border border-white/15 flex items-center justify-between"
+                    className="apex-slide-up p-5 rounded-xl bg-white/[0.05] border border-white/15 flex items-center justify-between"
                   >
                     <div>
                       <span className="text-xs font-semibold text-slate-400">PÓDIO {p.pos}º LUGAR</span>
@@ -2039,11 +2982,36 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                     <Trophy
                       className="w-8 h-8"
                       style={{
-                        color: p.pos === 1 ? '#FACC15' : p.pos === 2 ? '#CBD5E1' : '#FB923C',
+                        color: p.pos === 1 ? team.primaryColor : p.pos === 2 ? '#CBD5E1' : '#94A3B8',
                       }}
                     />
-                  </motion.div>
+                  </div>
                 ))}
+              </div>
+
+              {/* Post-race 3-line Debrief: "Onde você perdeu tempo" */}
+              <div className="mb-6 rounded-xl bg-white/[0.03] border border-white/10 overflow-hidden">
+                <div className="px-4 py-2.5 border-b border-white/[0.08] text-xs font-medium text-slate-400">
+                  Onde você perdeu tempo
+                </div>
+                <div>
+                  {debriefLines.map((line) => (
+                    <div key={line.label} className="apex-row flex flex-col sm:flex-row sm:items-center justify-between gap-1 px-4 py-3">
+                      <span className="text-xs font-semibold text-slate-400 shrink-0 sm:w-32">{line.label}</span>
+                      <span
+                        className={`text-sm flex-1 ${
+                          line.tone === 'gain'
+                            ? 'text-emerald-300'
+                            : line.tone === 'loss'
+                              ? 'text-red-300'
+                              : 'text-slate-200'
+                        }`}
+                      >
+                        {line.text}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
 
               {/* Position-per-Lap Replay Graph + Final Table */}
@@ -2116,13 +3084,17 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                 </div>
               </div>
             </div>
-          </motion.div>
-        )}
+          </div>
+            </div>
+          );
+        })()}
 
-        {/* ==================== 7. POST-RACE PRESS CONFERENCE MODAL ==================== */}
+        {/* ==================== 7. POST-RACE PRESS CONFERENCE MODAL (RARE, 1 QUESTION) ==================== */}
         {stage === 'PRESS' && finalResult && (() => {
           const st = getDriverStandings(state);
           const champRank = Math.max(1, st.findIndex((s) => s.driver.id === state.player.id) + 1);
+          const isTitleDecision =
+            state.round >= Math.max(0, state.calendar.length - 2) && champRank <= 3;
           return (
             <PressConferenceModal
               context={{
@@ -2134,6 +3106,8 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                 rivalName: state.rival?.name ?? '',
                 rivalIntensity: state.rival?.intensity ?? 0,
                 beatRival: finalResult.beatRival,
+                rivalControversy,
+                isTitleDecision,
                 hadStrategyIssue: Boolean(finalResult.pitError),
                 champRank,
                 gpName: circuit.gpName,
@@ -2142,7 +3116,9 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                 seed: state.seed + state.year * 97 + finalResult.round * 31,
               }}
               accentColor={team.primaryColor}
-              onFinish={(pressDeltas) =>
+              onFinish={(pressDeltas) => {
+                soundFX.stopAllAmbient();
+                clearWeekendSnapshot(state.saveSlotId);
                 onComplete({
                   result: finalResult,
                   finalOrder: finalOrder.length > 0 ? finalOrder : cars,
@@ -2156,8 +3132,8 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                   teammateRelDelta,
                   swapOrderEvent,
                   pressDeltas,
-                })
-              }
+                });
+              }}
             />
           );
         })()}
@@ -2187,9 +3163,18 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
             <h4 id="pit-modal-title" className="font-display text-2xl font-bold text-white mb-1">
               Chamada de Pit Stop
             </h4>
-            <p className="text-sm text-slate-300 mb-4">
-              Escolha o composto e acerte a zona verde para uma troca relâmpago!
-            </p>
+            {shouldShowHint('pit') ? (
+              <div className="mb-3 px-3 py-2 rounded-lg bg-white/[0.08] border border-white/20 flex items-center justify-between gap-2 text-xs text-slate-200">
+                <span>Escolha o composto e pare o cursor na zona verde para trocar rápido.</span>
+                <button type="button" onClick={() => dismissHint('pit')} className="shrink-0 font-bold underline cursor-pointer">
+                  Ok
+                </button>
+              </div>
+            ) : (
+              <p className="text-sm text-slate-300 mb-4">
+                Escolha o composto e acerte a zona verde para uma troca relâmpago!
+              </p>
+            )}
 
             <div className="grid grid-cols-5 gap-2 mb-5">
               {(['MACIO', 'MEDIO', 'DURO', 'INTER', 'CHUVA'] as TireCompound[]).map((comp) => {
@@ -2272,58 +3257,182 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
         </div>
       )}
 
-      {/* ==================== MODAL: OVERTAKE / DEFEND DUEL ==================== */}
+      {/* ==================== BOTTOM SHEET: OVERTAKE / DEFEND DUEL (TRACK VISIBLE!) ==================== */}
       {activeDuel && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-x-0 bottom-0 z-50 px-3 pb-safe pt-2 pointer-events-none">
           <div
             role="dialog"
-            aria-modal="true"
-            aria-labelledby="duel-modal-title"
-            className="apex-hero-card p-5 sm:p-6 max-w-md w-full"
+            aria-modal="false"
+            aria-labelledby="duel-sheet-title"
+            className="pointer-events-auto max-w-2xl mx-auto apex-card bg-[#0E1118]/95 border border-white/20 p-4 sm:p-5 shadow-2xl rounded-t-2xl sm:rounded-2xl sm:mb-4"
           >
-            <div className="flex items-center gap-2 text-amber-400 text-xs font-bold uppercase mb-1">
-              <AlertTriangle className="w-4 h-4" />
-              Momento Decisivo · Volta {activeDuel.lap}
+            <div className="flex items-start justify-between gap-3 mb-2">
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-bold uppercase text-slate-300">
+                  <AlertTriangle className="w-3.5 h-3.5" style={{ color: team.primaryColor }} />
+                  Duelo · Volta {activeDuel.lap}
+                </div>
+                <h4 id="duel-sheet-title" className="font-display text-2xl font-bold text-white leading-tight">
+                  {activeDuel.type === 'ATACAR' ? 'Chance de Ultrapassagem' : 'Defesa de Posição'}
+                </h4>
+              </div>
+              <span className="w-2.5 h-8 rounded-full shrink-0" style={{ backgroundColor: activeDuel.opponentTeamColor }} />
             </div>
-            <h4 id="duel-modal-title" className="font-display text-2xl font-bold text-white mb-2">
-              {activeDuel.type === 'ATACAR' ? 'Chance de Ultrapassagem' : 'Defesa de Posição'}
-            </h4>
-            <p className="text-sm text-slate-300 mb-5">{activeDuel.description}</p>
+            {shouldShowHint('duel') && (
+              <div className="mb-2 px-3 py-1.5 rounded-lg bg-white/[0.08] border border-white/20 flex items-center justify-between gap-2 text-xs text-slate-200">
+                <span>
+                  {tierFeat.hasErs
+                    ? 'Arriscar pode ganhar ou perder 1s; recuar poupa pneus e ERS.'
+                    : 'Arriscar pode ganhar ou perder 1s; recuar poupa pneus.'}
+                </span>
+                <button type="button" onClick={() => dismissHint('duel')} className="shrink-0 font-bold underline cursor-pointer">
+                  Ok
+                </button>
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <p className="text-sm text-slate-300">{activeDuel.description}</p>
+              {typeof activeDuel.estimatedSuccessPct === 'number' && (
+                <span className="shrink-0 px-2.5 py-1 rounded-md bg-white/[0.08] border border-white/15 font-mono-num text-xs font-bold text-white">
+                  Chance: {activeDuel.estimatedSuccessPct}%
+                </span>
+              )}
+            </div>
 
-            <div className="space-y-2.5">
+            <div className={`grid grid-cols-1 ${tierFeat.hasPitStop ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-2`}>
               <button
                 type="button"
                 onClick={() => handleDuelChoice('MOVE')}
-                className="w-full min-h-[52px] p-3.5 rounded-lg bg-white/10 hover:bg-white/15 active:scale-[0.98] border border-white/15 text-left cursor-pointer"
+                className="min-h-[52px] px-4 py-2.5 rounded-xl text-white text-sm font-bold active:scale-[0.98] cursor-pointer text-left sm:text-center"
+                style={{ backgroundColor: team.primaryColor }}
               >
-                <div className="text-sm font-semibold text-white">
-                  {activeDuel.type === 'ATACAR' ? 'Mergulhar na freada agora!' : 'Fechar a porta por dentro!'}
-                </div>
-                <div className="text-xs text-slate-300">Alto risco: -1.0s no sucesso ou +1.1s na falha</div>
+                {activeDuel.type === 'ATACAR' ? 'Atacar agora' : 'Defender posição'}
               </button>
 
               <button
                 type="button"
                 onClick={() => handleDuelChoice('WAIT')}
-                className="w-full min-h-[52px] p-3.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] active:scale-[0.98] border border-white/10 text-left cursor-pointer"
+                className="min-h-[52px] px-4 py-2.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-white text-sm font-semibold active:scale-[0.98] cursor-pointer text-left sm:text-center"
               >
-                <div className="text-sm font-semibold text-white">Esperar zona de DRS na reta</div>
-                <div className="text-xs text-slate-300">Conservador: cede +0.25s, mas poupa pneus (+3%) e ERS (+10%)</div>
+                Recuar / Poupar
               </button>
 
-              <button
-                type="button"
-                onClick={() => handleDuelChoice('UNDERCUT')}
-                className="w-full min-h-[52px] p-3.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] active:scale-[0.98] border text-left cursor-pointer"
-                style={{ borderColor: team.primaryColor }}
-              >
-                <div className="text-sm font-semibold text-white">Mudar para Undercut nos boxes</div>
-                <div className="text-xs text-slate-300">Abre o chamado de pit stop imediatamente</div>
-              </button>
+              {tierFeat.hasPitStop && (
+                <button
+                  type="button"
+                  onClick={() => handleDuelChoice('UNDERCUT')}
+                  className="min-h-[52px] px-4 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-slate-200 text-sm font-semibold active:scale-[0.98] cursor-pointer text-left sm:text-center"
+                >
+                  Undercut (Box)
+                </button>
+              )}
             </div>
           </div>
         </div>
       )}
+
+      {/* ==================== NON-BLOCKING TACTICAL TOAST (PIT / TEAM ORDER) ==================== */}
+      {activeToast && !activeDuel && !activeRadio && (
+        <div className="fixed top-16 right-3 left-3 sm:left-auto sm:right-5 sm:max-w-sm z-40">
+          <div className="apex-card bg-[#0E1118]/95 border border-white/20 p-3.5 shadow-2xl space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold uppercase flex items-center gap-1.5" style={{ color: team.primaryColor }}>
+                  <Radio className="w-3.5 h-3.5" />
+                  {activeToast.sender}
+                </div>
+                <p className="text-sm text-white font-medium mt-0.5">{activeToast.message}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveToast(null)}
+                className="text-xs text-slate-400 hover:text-white px-2 py-1 cursor-pointer"
+                aria-label="Dispensar"
+              >
+                ×
+              </button>
+            </div>
+            <div className="flex gap-2">
+              {activeToast.options.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleToastAction(opt)}
+                  className={`flex-1 min-h-[40px] px-3 rounded-lg text-xs font-bold active:scale-[0.97] cursor-pointer ${
+                    opt.action === 'BOX_NOW' || opt.action === 'HOLD_POS'
+                      ? 'bg-white text-black'
+                      : 'bg-white/10 text-slate-200 border border-white/15'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== SHORT STRATEGY CONFIRMATION FOR SIMULATE RACE ==================== */}
+      {showSimConfirm && (() => {
+        const strat = getAutoPitStrategySummary(circuit, state.tier, mainWeather, mainStartingCompound);
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+            onClick={() => setShowSimConfirm(false)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="apex-card max-w-md w-full p-5 sm:p-6 space-y-4 border border-white/20"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div>
+                <span className="text-xs font-medium text-slate-400">
+                  Simulação Justa · {circuit.gpName}
+                </span>
+                <h4 className="font-display text-2xl font-bold text-white mt-0.5">
+                  Confirmar estratégia automática?
+                </h4>
+              </div>
+              <div className="divide-y divide-white/[0.08] rounded-xl bg-white/[0.04] border border-white/10 text-sm">
+                <div className="flex items-center justify-between px-4 py-2.5">
+                  <span className="text-slate-400">Compostos</span>
+                  <span className="font-mono-num font-bold text-white">{strat.planLabel}</span>
+                </div>
+                <div className="flex items-center justify-between px-4 py-2.5">
+                  <span className="text-slate-400">Janela de pit</span>
+                  <span className="font-mono-num font-bold text-white">{strat.pitWindowLabel}</span>
+                </div>
+                <div className="flex items-center justify-between px-4 py-2.5">
+                  <span className="text-slate-400">Recompensas</span>
+                  <span className="font-semibold text-slate-200">XP/RP 70% · Pontos 100%</span>
+                </div>
+              </div>
+              <p className="text-xs text-slate-400">
+                Resultado pelo motor oficial sem bônus nem punição escondida. Sem bônus de duelo ou coletiva.
+                {state.ironman ? ' No Ironman, fica registrado no seu legado.' : ''}
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowSimConfirm(false)}
+                  className="flex-1 min-h-[46px] rounded-lg bg-white/10 hover:bg-white/15 text-sm font-semibold text-slate-200 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmSimulateFromStart}
+                  className="flex-1 min-h-[46px] rounded-lg text-sm font-bold text-white cursor-pointer"
+                  style={{ backgroundColor: team.primaryColor }}
+                >
+                  Simular agora
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ==================== MODAL: TEAM RADIO ==================== */}
       {activeRadio && (
@@ -2364,46 +3473,48 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
             <button
               type="button"
               onClick={handleOrderSwap}
-              className="w-full min-h-[40px] mb-1.5 px-3 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 text-xs font-bold active:scale-[0.98] cursor-pointer"
+              className="w-full min-h-[40px] mb-1.5 px-3 rounded-lg bg-white/[0.08] border border-white/20 text-white text-xs font-bold active:scale-[0.98] cursor-pointer"
             >
               Ordenar Troca ({canOrderSwap.surname})
             </button>
           )}
-          <div className="grid grid-cols-4 gap-1.5 mb-1.5">
-            {(
-              [
-                ['COLHER', 'ERS +', 'bg-emerald-600 text-white'],
-                ['NEUTRO', 'ERS 0', 'bg-white text-black'],
-                ['ATACAR', 'ERS ⚡', 'bg-sky-500 text-black'],
-              ] as const
-            ).map(([mode, lbl, activeCls]) => {
-              const emptyBlock = mode === 'ATACAR' && (playerCar?.ersPercent ?? 0) <= 0;
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  disabled={Boolean(playerCar?.dnf) || lap >= totalLaps || emptyBlock}
-                  onClick={() => setErsMode(mode)}
-                  className={`min-h-[44px] px-2 rounded-lg text-xs font-bold active:scale-[0.97] disabled:opacity-40 cursor-pointer whitespace-nowrap ${
-                    ersMode === mode ? activeCls : 'bg-white/10 text-slate-200'
-                  }`}
-                >
-                  {lbl}
-                </button>
-              );
-            })}
-            <div className="min-h-[44px] px-2 rounded-lg bg-black/40 border border-white/10 flex flex-col items-center justify-center">
-              <span className="text-xs font-mono-num font-bold text-sky-300 leading-none">
-                {Math.round(playerCar?.ersPercent ?? 80)}%
-              </span>
-              <span className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden mt-1">
-                <span
-                  className="block h-full bg-sky-400"
-                  style={{ width: `${playerCar?.ersPercent ?? 80}%` }}
-                />
-              </span>
+          {tierFeat.hasErs && (
+            <div className="grid grid-cols-4 gap-1.5 mb-1.5">
+              {(
+                [
+                  ['COLHER', 'ERS +', 'bg-emerald-600 text-white'],
+                  ['NEUTRO', 'ERS 0', 'bg-white text-black'],
+                  ['ATACAR', 'ERS ⚡', 'bg-[var(--team-accent)] text-black'],
+                ] as const
+              ).map(([mode, lbl, activeCls]) => {
+                const emptyBlock = mode === 'ATACAR' && (playerCar?.ersPercent ?? 0) <= 0;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    disabled={Boolean(playerCar?.dnf) || lap >= totalLaps || emptyBlock}
+                    onClick={() => setErsMode(mode)}
+                    className={`min-h-[44px] px-2 rounded-lg text-xs font-bold active:scale-[0.97] disabled:opacity-40 cursor-pointer whitespace-nowrap ${
+                      ersMode === mode ? activeCls : 'bg-white/10 text-slate-200'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                );
+              })}
+              <div className="min-h-[44px] px-2 rounded-lg bg-black/40 border border-white/10 flex flex-col items-center justify-center">
+                <span className="text-xs font-mono-num font-bold text-slate-200 leading-none">
+                  {Math.round(playerCar?.ersPercent ?? 80)}%
+                </span>
+                <span className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden mt-1">
+                  <span
+                    className="block h-full bg-[var(--team-accent)]"
+                    style={{ width: `${playerCar?.ersPercent ?? 80}%` }}
+                  />
+                </span>
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="grid grid-cols-4 gap-1.5 mb-1.5">
             {(
@@ -2436,19 +3547,21 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-4 gap-1.5">
-            <button
-              type="button"
-              disabled={Boolean(playerCar?.dnf) || lap >= totalLaps}
-              onClick={() => {
-                wasAutoBeforeModalRef.current = autoPlaying;
-                setAutoPlaying(false);
-                setShowPitModal(true);
-              }}
-              className="min-h-[44px] px-2 rounded-lg bg-white/10 border border-white/25 text-white text-xs font-bold active:scale-[0.97] disabled:opacity-40 cursor-pointer truncate"
-            >
-              {queuedPit ? `Pit (${queuedPit.compound.slice(0, 3)})` : 'Pit Stop'}
-            </button>
+          <div className={`grid ${tierFeat.hasPitStop ? 'grid-cols-4' : 'grid-cols-3'} gap-1.5`}>
+            {tierFeat.hasPitStop && (
+              <button
+                type="button"
+                disabled={Boolean(playerCar?.dnf) || lap >= totalLaps}
+                onClick={() => {
+                  wasAutoBeforeModalRef.current = autoPlaying;
+                  setAutoPlaying(false);
+                  setShowPitModal(true);
+                }}
+                className="min-h-[44px] px-2 rounded-lg bg-white/10 border border-white/25 text-white text-xs font-bold active:scale-[0.97] disabled:opacity-40 cursor-pointer truncate"
+              >
+                {queuedPit ? `Pit (${queuedPit.compound.slice(0, 3)})` : 'Pit Stop'}
+              </button>
+            )}
             <button
               type="button"
               disabled={lap >= totalLaps}
@@ -2472,7 +3585,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
               onClick={handleSkipRace}
               className="min-h-[44px] px-2 rounded-lg bg-white/10 text-slate-200 text-xs font-bold active:scale-[0.97] disabled:opacity-40 cursor-pointer"
             >
-              Pular
+              Simular
             </button>
           </div>
         </div>

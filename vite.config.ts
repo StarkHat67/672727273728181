@@ -37,6 +37,15 @@ export default defineConfig(() => {
 
           // Inject exact precache URLs & build hash into dist/sw.js (subpath-safe relative paths)
           if (fs.existsSync(swPath)) {
+            const shellAssets = assetFiles.filter((f) => {
+              if (/^f1_apex_title_backdrop.*\.jpg$/i.test(f)) return true;
+              if (/^index-.*\.css$/i.test(f)) return true;
+              if (/^index-.*\.js$/i.test(f)) return true;
+              if (/^vendor-react-.*\.js$/i.test(f)) return true;
+              if (/^vendor-icons-.*\.js$/i.test(f)) return true;
+              if (/^TitleAndCreate-.*\.js$/i.test(f)) return true;
+              return false;
+            });
             const precacheList = [
               './',
               './index.html',
@@ -45,9 +54,7 @@ export default defineConfig(() => {
               './pwa-192x192.png',
               './pwa-512x512.png',
               './apple-touch-icon.png',
-              ...assetFiles
-                .filter((f) => /\.(js|css|jpg|jpeg|png|svg|webp)$/i.test(f))
-                .map((f) => `./assets/${f}`),
+              ...shellAssets.map((f) => `./assets/${f}`),
             ];
             const buildId = Date.now().toString(36);
             const swSrc = fs.readFileSync(swPath, 'utf-8');
@@ -68,11 +75,6 @@ export default defineConfig(() => {
                 name: 'vendor-react',
                 test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
                 priority: 30,
-              },
-              {
-                name: 'vendor-motion',
-                test: /node_modules[\\/]framer-motion[\\/]/,
-                priority: 25,
               },
               {
                 name: 'vendor-icons',
@@ -96,6 +98,9 @@ export default defineConfig(() => {
       },
     },
     server: {
+      host: '0.0.0.0',
+      port: 3000,
+      allowedHosts: true as const,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

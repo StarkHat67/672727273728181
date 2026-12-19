@@ -31,8 +31,23 @@ interface GarageViewProps {
   animationsEnabled: boolean;
   onSaveLivery: (livery: CarLivery, costK: number) => void;
   onSaveHelmet: (helmet: HelmetConfig, number: number) => void;
+  onSaveNationality?: (nationality: string, flag: string) => void;
   onNavigate: (tab: MainTab) => void;
+  embedded?: boolean;
 }
+
+const GARAGE_NATIONALITIES = [
+  { name: 'Brasil', flag: '🇧🇷' },
+  { name: 'Itália', flag: '🇮🇹' },
+  { name: 'Reino Unido', flag: '🇬🇧' },
+  { name: 'Portugal', flag: '🇵🇹' },
+  { name: 'Espanha', flag: '🇪🇸' },
+  { name: 'França', flag: '🇫🇷' },
+  { name: 'Alemanha', flag: '🇩🇪' },
+  { name: 'Japão', flag: '🇯🇵' },
+  { name: 'Argentina', flag: '🇦🇷' },
+  { name: 'Estados Unidos', flag: '🇺🇸' },
+];
 
 const ColorRow: React.FC<{
   label: string;
@@ -79,7 +94,9 @@ export const GarageView: React.FC<GarageViewProps> = ({
   animationsEnabled,
   onSaveLivery,
   onSaveHelmet,
+  onSaveNationality,
   onNavigate,
+  embedded = false,
 }) => {
   const team = getPlayerTeam(state);
   const teammate = getTeammate(state);
@@ -185,30 +202,32 @@ export const GarageView: React.FC<GarageViewProps> = ({
       : draftLivery;
 
   return (
-    <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pb-8 space-y-5">
+    <div className={embedded ? 'space-y-5' : 'max-w-[1440px] mx-auto px-3 sm:px-6 pb-8 space-y-5'}>
       {/* Header & clean car metadata */}
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <span className="text-xs font-mono uppercase tracking-widest text-slate-400">
-            Box {team.abbr} · Temporada {state.year}
-          </span>
-          <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-white leading-tight">
-            Garagem 2.5D
-          </h1>
+      {!embedded && (
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <span className="text-xs font-medium text-slate-400">
+              Box {team.abbr} · Temporada {state.year}
+            </span>
+            <h1 className="apex-screen-title text-white">
+              Garagem 2.5D
+            </h1>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('car')}
+              className="min-h-[44px] px-4 rounded-lg bg-white/5 hover:bg-white/10 active:scale-[0.97] border border-white/10 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Wrench className="w-4 h-4" /> P&amp;D
+            </button>
+            <span className="min-h-[44px] px-3.5 rounded-lg bg-emerald-500/10 border border-emerald-400/30 text-emerald-300 font-mono text-xs font-bold flex items-center">
+              Saldo: {formatMoneyKShort(state.player.balance)}
+            </span>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onNavigate('rd')}
-            className="min-h-[44px] px-4 rounded-lg bg-white/5 hover:bg-white/10 active:scale-[0.97] border border-white/10 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
-          >
-            <Wrench className="w-4 h-4" /> P&amp;D
-          </button>
-          <span className="min-h-[44px] px-3.5 rounded-lg bg-emerald-500/10 border border-emerald-400/30 text-emerald-300 font-mono text-xs font-bold flex items-center">
-            Saldo: {formatMoneyKShort(state.player.balance)}
-          </span>
-        </div>
-      </div>
+      )}
 
       {/* 2.5D Pit-Box Stage + Player vs Teammate Toggle */}
       <div className="apex-hero-card p-3 sm:p-5 space-y-3">
@@ -260,19 +279,19 @@ export const GarageView: React.FC<GarageViewProps> = ({
         {/* Clean surrounding telemetry bar (no clutter) */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-white/10">
           <div className="px-3 py-2 rounded-lg bg-white/[0.03] border border-white/10">
-            <span className="text-[11px] font-mono text-slate-400 block">EQUIPE</span>
+            <span className="text-xs font-mono text-slate-400 block">EQUIPE</span>
             <span className="text-sm font-bold text-white truncate block">{team.shortName}</span>
           </div>
           <div className="px-3 py-2 rounded-lg bg-white/[0.03] border border-white/10">
-            <span className="text-[11px] font-mono text-slate-400 block">MOTOR</span>
+            <span className="text-xs font-mono text-slate-400 block">MOTOR</span>
             <span className="text-sm font-bold text-white truncate block">{team.engine}</span>
           </div>
           <div className="px-3 py-2 rounded-lg bg-white/[0.03] border border-white/10">
-            <span className="text-[11px] font-mono text-slate-400 block">RATING DO CARRO</span>
+            <span className="text-xs font-mono text-slate-400 block">RATING DO CARRO</span>
             <span className="font-mono text-sm font-bold text-white block">{team.carRating}/100</span>
           </div>
           <div className="px-3 py-2 rounded-lg bg-white/[0.03] border border-white/10">
-            <span className="text-[11px] font-mono text-slate-400 block">PRÓXIMO GP</span>
+            <span className="text-xs font-mono text-slate-400 block">PRÓXIMO GP</span>
             <span className="text-sm font-bold text-white truncate block">
               {nextCircuit ? `${nextCircuit.flag} ${nextCircuit.gpName}` : 'Fim da temporada'}
             </span>
@@ -330,7 +349,7 @@ export const GarageView: React.FC<GarageViewProps> = ({
               <h2 className="font-display text-2xl font-bold text-white">Pintura Personalizada</h2>
               <p className="text-xs text-slate-400">
                 Cores básicas grátis. Padrão Carbono e acabamento Cromado custam{' '}
-                <strong className="text-amber-300">{formatMoneyKShort(specialCostK)}</strong> cada (1% do salário anual).
+                <strong className="text-white">{formatMoneyKShort(specialCostK)}</strong> cada (1% do salário anual).
               </p>
             </div>
             <button
@@ -391,11 +410,11 @@ export const GarageView: React.FC<GarageViewProps> = ({
                     }`}
                   >
                     <span className="flex items-center gap-1">
-                      {locked && <Lock className="w-3 h-3 text-amber-400" />}
+                      {locked && <Lock className="w-3 h-3 text-white" />}
                       {pat.label}
                     </span>
                     {pat.isSpecial && (
-                      <span className={`text-[10px] font-mono ${active ? 'text-slate-700' : hasCarbonUnlocked ? 'text-emerald-400' : 'text-amber-300'}`}>
+                      <span className={`text-xs font-mono ${active ? 'text-slate-700' : hasCarbonUnlocked ? 'text-emerald-400' : 'text-white'}`}>
                         {hasCarbonUnlocked ? 'Liberado' : formatMoneyKShort(specialCostK)}
                       </span>
                     )}
@@ -426,11 +445,11 @@ export const GarageView: React.FC<GarageViewProps> = ({
                     }`}
                   >
                     <span className="flex items-center gap-1">
-                      {locked && <Lock className="w-3 h-3 text-amber-400" />}
+                      {locked && <Lock className="w-3 h-3 text-white" />}
                       {fin.label}
                     </span>
                     {fin.isSpecial && (
-                      <span className={`text-[10px] font-mono ${active ? 'text-slate-700' : hasChromeUnlocked ? 'text-emerald-400' : 'text-amber-300'}`}>
+                      <span className={`text-xs font-mono ${active ? 'text-slate-700' : hasChromeUnlocked ? 'text-emerald-400' : 'text-white'}`}>
                         {hasChromeUnlocked ? 'Liberado' : formatMoneyKShort(specialCostK)}
                       </span>
                     )}
@@ -574,22 +593,50 @@ export const GarageView: React.FC<GarageViewProps> = ({
             </div>
           </div>
 
-          <div className="max-w-xs">
-            <label className="text-xs font-semibold text-slate-200 block mb-1.5" htmlFor="helmet-num">
-              Número no Capacete (1–99)
-            </label>
-            <input
-              id="helmet-num"
-              type="number"
-              min={1}
-              max={99}
-              value={draftHelmet.number ?? state.player.number}
-              onChange={(e) => {
-                const v = Math.max(1, Math.min(99, Number(e.target.value) || 1));
-                setDraftHelmet((h) => ({ ...h, number: v }));
-              }}
-              className="min-h-[46px] w-full px-3.5 rounded-lg bg-[#0B0D12] border border-white/15 text-white font-mono text-sm"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="text-xs font-semibold text-slate-200 block mb-1.5" htmlFor="helmet-num">
+                Número no Capacete (1–99)
+              </label>
+              <input
+                id="helmet-num"
+                type="number"
+                min={1}
+                max={99}
+                value={draftHelmet.number ?? state.player.number}
+                onChange={(e) => {
+                  const v = Math.max(1, Math.min(99, Number(e.target.value) || 1));
+                  setDraftHelmet((h) => ({ ...h, number: v }));
+                }}
+                className="min-h-[46px] w-full px-3.5 rounded-lg bg-[#0B0D12] border border-white/15 text-white font-mono text-sm"
+              />
+            </div>
+
+            {onSaveNationality && (
+              <div>
+                <label className="text-xs font-semibold text-slate-200 block mb-1.5" htmlFor="garage-nat">
+                  Nacionalidade & Bandeira
+                </label>
+                <select
+                  id="garage-nat"
+                  value={state.player.nationality}
+                  onChange={(e) => {
+                    const found = GARAGE_NATIONALITIES.find((n) => n.name === e.target.value);
+                    if (found) {
+                      onSaveNationality(found.name, found.flag);
+                      setNotice(`Nacionalidade atualizada para ${found.flag} ${found.name}.`);
+                    }
+                  }}
+                  className="min-h-[46px] w-full px-3.5 rounded-lg bg-[#0B0D12] border border-white/15 text-white text-sm"
+                >
+                  {GARAGE_NATIONALITIES.map((n) => (
+                    <option key={n.name} value={n.name} className="bg-[#111318]">
+                      {n.flag} {n.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           <div className="flex justify-end pt-3 border-t border-white/10">

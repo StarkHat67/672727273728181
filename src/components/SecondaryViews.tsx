@@ -16,13 +16,18 @@ import { CIRCUITS } from '../data/circuits';
 import { RIVAL_ARC_META } from '../data/livingWorld';
 import { SKILL_TREE, STAT_TOOLTIPS, TRAIT_DESCRIPTIONS } from '../data/skills';
 import {
+  EXTRA_TRAINING_FITNESS_COST,
+  EXTRA_TRAINING_XP,
   getCarUpgradeCost,
   getDriverStandings,
+  getExpectedXpPerRace,
+  getFacilityUpgradeCost,
   getPersonalExpenseCosts,
   getPlayerTeam,
   getSkillUpgradeCost,
   getTeamStandings,
   getTierSkillCap,
+  getXpBankCap,
   isSprintWeekend,
 } from '../engine/careerEngine';
 import { getRaceLaps } from '../engine/raceEngine';
@@ -32,13 +37,14 @@ import { TeamBadge } from './TeamBadge';
 
 interface SecondaryViewProps {
   state: CareerState;
-  tab: Exclude<MainTab, 'team' | 'feed' | 'trophies' | 'academy'>;
+  tab: Exclude<MainTab, 'team' | 'feed' | 'trophies' | 'academy' | 'paddock' | 'car' | 'career' | 'garage' | 'owner'>;
   onStartRace: () => void;
   onNavigate?: (tab: MainTab) => void;
   onUpgradeCar: (branch: keyof CarUpgrades, risky: boolean, shareWithMate: boolean) => void;
   onUpgradeFacility: (fac: keyof TeamFacilities) => void;
   onUpgradeSkill: (skill: SkillKey) => void;
   onBuyExtraTraining: () => void;
+  onTogglePersonalStaff?: () => void;
   onHirePersonalPhysio: () => void;
   onHirePersonalEngineer: () => void;
   onActivateOwnerMode: (teamId: string) => void;
@@ -55,6 +61,7 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
   onUpgradeFacility,
   onUpgradeSkill,
   onBuyExtraTraining,
+  onTogglePersonalStaff,
   onHirePersonalPhysio,
   onHirePersonalEngineer,
   onActivateOwnerMode,
@@ -62,7 +69,7 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
   onResolveRivalArc,
 }) => {
   const team = getPlayerTeam(state);
-  const [standingsMode, setStandingsMode] = useState<'DRIVERS' | 'TEAMS'>('DRIVERS');
+  const [standingsMode, setStandingsMode] = useState<'DRIVERS' | 'TEAMS' | 'GRID'>('DRIVERS');
   const [achFilter, setAchFilter] = useState<'TODOS' | 'DESBLOQUEADOS'>('TODOS');
   const [calendarSubTab, setCalendarSubTab] = useState<'CALENDAR' | 'RESULTS'>('CALENDAR');
   const [riskyUpgrade, setRiskyUpgrade] = useState(false);
@@ -74,19 +81,19 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
   // ==================== CALENDÁRIO (com alternância rápida para Resultados no mobile) ====================
   if (tab === 'calendar') {
     return (
-      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pb-6 space-y-4">
-        <div className="apex-hero-card p-5 flex flex-wrap items-center justify-between gap-4">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pb-6 space-y-6">
+        <div className="pb-4 border-b border-white/[0.08] flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h2 className="font-display text-3xl font-extrabold text-white">
+            <h2 className="apex-screen-title text-white">
               Calendário {state.tier} · {state.year}
             </h2>
-            <p className="text-sm text-slate-300 mt-0.5">
+            <p className="text-sm font-light text-slate-300 mt-1">
               {state.seasonResults.length} de {state.calendar.length} etapas concluídas
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-            <div className="md:hidden flex p-1 rounded-lg bg-white/5 border border-white/10 flex-1 sm:flex-initial">
+            <div className="flex p-1 rounded-lg bg-white/5 border border-white/10 flex-1 sm:flex-initial">
               <button
                 type="button"
                 onClick={() => setCalendarSubTab('CALENDAR')}
@@ -122,7 +129,7 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
         </div>
 
         {calendarSubTab === 'RESULTS' ? (
-          <div className="md:hidden apex-card overflow-hidden">
+          <div className="border-t border-white/[0.08] overflow-hidden">
             {state.seasonResults.length === 0 ? (
               <div className="p-8 text-center flex flex-col items-center gap-3">
                 <Flag className="w-8 h-8 text-slate-400" />
@@ -164,7 +171,7 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
             )}
           </div>
         ) : (
-          <div className="apex-card overflow-hidden divide-y divide-white/[0.08]">
+          <div className="border-t border-white/[0.08] overflow-hidden divide-y divide-white/[0.08]">
             {state.calendar.map((cId, idx) => {
               const c = CIRCUITS.find((circ) => circ.id === cId);
               const res = state.seasonResults[idx];
@@ -195,7 +202,7 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
                       <h3 className="font-display text-xl sm:text-2xl font-bold text-white truncate leading-tight flex items-center gap-2">
                         <span className="truncate">{c.flag} {c.gpName}</span>
                         {isSprintWeekend(state, c.id) && (
-                          <span className="text-xs font-sans font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35 shrink-0">
+                          <span className="text-xs font-sans font-bold px-2 py-0.5 rounded bg-white/[0.08] text-white border border-white/20 shrink-0">
                             SPRINT
                           </span>
                         )}
@@ -237,13 +244,13 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
   // ==================== CORRIDAS ====================
   if (tab === 'races') {
     return (
-      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pb-6 space-y-4">
-        <div className="apex-hero-card p-5 flex flex-wrap items-center justify-between gap-4">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pb-6 space-y-6">
+        <div className="pb-4 border-b border-white/[0.08] flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h2 className="font-display text-3xl font-extrabold text-white">
-              Resultados da Temporada {state.year}
+            <h2 className="apex-screen-title text-white">
+              Resultados {state.year}
             </h2>
-            <p className="text-sm text-slate-300 mt-0.5">
+            <p className="text-sm font-light text-slate-300 mt-1">
               Desempenho corrida a corrida com grid, chegada e pódio completo.
             </p>
           </div>
@@ -260,7 +267,7 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
           )}
         </div>
 
-        <div className="apex-card overflow-hidden">
+        <div className="border-t border-white/[0.08] overflow-hidden">
           {state.seasonResults.length === 0 ? (
             <div className="py-12 px-4 text-center flex flex-col items-center gap-3">
               <Flag className="w-9 h-9 text-slate-400" />
@@ -323,13 +330,13 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
   // ==================== CLASSIFICAÇÃO ====================
   if (tab === 'standings') {
     return (
-      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pb-6 space-y-4">
-        <div className="apex-hero-card p-5 flex flex-wrap items-center justify-between gap-4">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pb-6 space-y-6">
+        <div className="pb-4 border-b border-white/[0.08] flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h2 className="font-display text-3xl font-extrabold text-white">
+            <h2 className="apex-screen-title text-white">
               Classificação {state.tier} · {state.year}
             </h2>
-            <p className="text-sm text-slate-300 mt-0.5">Campeonato de Pilotos e Construtores</p>
+            <p className="text-sm font-light text-slate-300 mt-1">Campeonato de Pilotos e Construtores</p>
           </div>
           <div className="flex p-1 rounded-lg bg-white/5 border border-white/10 w-full sm:w-auto">
             <button
@@ -350,10 +357,19 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
             >
               Equipes
             </button>
+            <button
+              type="button"
+              onClick={() => setStandingsMode('GRID')}
+              className={`flex-1 sm:flex-initial min-h-[44px] px-4 rounded-lg text-xs font-semibold active:scale-[0.97] cursor-pointer ${
+                standingsMode === 'GRID' ? 'bg-white text-black' : 'text-slate-300'
+              }`}
+            >
+              Grid
+            </button>
           </div>
         </div>
 
-        <div className="apex-card overflow-hidden">
+        <div className="border-t border-white/[0.08] overflow-hidden">
           {standingsMode === 'DRIVERS' ? (
             <div className="divide-y divide-white/[0.08]">
               {driverStandings.map((row, idx) => {
@@ -391,7 +407,7 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
                 );
               })}
             </div>
-          ) : (
+          ) : standingsMode === 'TEAMS' ? (
             <div className="divide-y divide-white/[0.08]">
               {teamStandings.map((row, idx) => {
                 const isPlayerTeam = row.team.id === team.id;
@@ -421,6 +437,38 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
                 );
               })}
             </div>
+          ) : (
+            <div className="divide-y divide-white/[0.08]">
+              {state.teams
+                .filter((t) => t.tier === state.tier)
+                .map((t) => {
+                  const tDrivers = t.drivers.map((id) => state.drivers.find((d) => d.id === id)).filter(Boolean);
+                  return (
+                    <div key={t.id} className={`px-4 sm:px-5 py-4 space-y-2.5 ${t.id === team.id ? 'bg-white/[0.06]' : ''}`}>
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <TeamBadge team={t} size="md" />
+                          <div className="min-w-0">
+                            <h3 className="font-display text-xl font-bold text-white truncate">{t.name}</h3>
+                            <p className="text-xs text-slate-400 truncate">{t.baseFlag} {t.baseCity} · {t.carModel}</p>
+                          </div>
+                        </div>
+                        <span className="font-display text-2xl font-extrabold tabular-nums" style={{ color: t.primaryColor }}>
+                          {t.carRating}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {tDrivers.map((d) => (
+                          <div key={d!.id} className="flex items-center justify-between text-xs px-3 py-2 rounded-lg bg-white/[0.03]">
+                            <span className="font-semibold text-white truncate">{d!.flag} {d!.name}</span>
+                            <span className="font-mono-num text-slate-300 shrink-0 ml-2">#{d!.number} · Nota {d!.rating}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
           )}
         </div>
       </div>
@@ -431,17 +479,17 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
   if (tab === 'teams') {
     const tierTeams = state.teams.filter((t) => t.tier === state.tier);
     return (
-      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pb-6 space-y-4">
-        <div className="apex-hero-card p-5">
-          <h2 className="font-display text-3xl font-extrabold text-white">
-            Equipes do Grid ({state.tier})
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pb-6 space-y-6">
+        <div className="pb-4 border-b border-white/[0.08]">
+          <h2 className="apex-screen-title text-white">
+            Equipes ({state.tier})
           </h2>
-          <p className="text-sm text-slate-300 mt-0.5">
+          <p className="text-sm font-light text-slate-300 mt-1">
             Escuderias, chassi e dupla titular da categoria atual.
           </p>
         </div>
 
-        <div className="apex-card overflow-hidden divide-y divide-white/[0.08]">
+        <div className="border-t border-white/[0.08] overflow-hidden divide-y divide-white/[0.08]">
           {tierTeams.map((t) => {
             const tDrivers = t.drivers.map((id) => state.drivers.find((d) => d.id === id)).filter(Boolean);
             const isPlayerTeam = t.id === team.id;
@@ -537,7 +585,7 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
                       className={`px-3 py-1.5 rounded-lg text-xs font-bold ${
                         state.rival.arcResolution === 'respeito'
                           ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                          : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                          : 'bg-white/[0.08] text-red-300 border border-white/20'
                       }`}
                     >
                       {state.rival.arcResolution === 'respeito'
@@ -559,7 +607,7 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onResolveRivalArc('guerra')}
-                        className="w-full min-h-[44px] px-3 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-xs font-bold text-rose-200 active:scale-[0.97] cursor-pointer"
+                        className="w-full min-h-[44px] px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.08] border border-white/20 text-xs font-bold text-red-300 active:scale-[0.97] cursor-pointer"
                       >
                         Guerra Declarada (+Pop. / Duelos)
                       </button>
@@ -570,22 +618,20 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
             })()}
           </div>
 
-          <div className="apex-card p-5">
-            <h4 className="text-xs uppercase tracking-wider text-slate-400 font-semibold mb-3">
+          <div className="pt-4 border-t border-white/[0.09]">
+            <h4 className="text-xs font-medium text-slate-400 mb-3">
               Atributos do Piloto
             </h4>
             <div className="grid grid-cols-2 gap-2.5">
               {(
                 [
                   ['reputacao', 'Reputação', `${state.player.stats.reputacao}`],
-                  ['fama', 'Fama', `${state.player.stats.fama}`],
                   ['popularidade', 'Popularidade', `${state.player.stats.popularidade ?? 30}`],
                   ['moral', 'Moral', `${state.player.stats.moral}%`],
                   ['confiancaEngenheiro', 'Engenheiro', `${state.player.stats.confiancaEngenheiro}%`],
                   ['relacaoEquipe', 'Equipe', `${state.player.stats.relacaoEquipe}%`],
                   ['formaFisica', 'Físico', `${state.player.stats.formaFisica}%`],
                   ['foco', 'Foco', `${state.player.stats.foco}%`],
-                  ['fas', 'Fãs', `${(state.player.stats.fas / 1000).toFixed(1)}k`],
                 ] as const
               ).map(([key, label, val]) => (
                 <div key={key} className="p-2.5 rounded-lg bg-white/[0.03]" title={STAT_TOOLTIPS[key]}>
@@ -596,8 +642,8 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
             </div>
           </div>
 
-          <div className="apex-card p-5">
-            <h4 className="text-xs uppercase tracking-wider text-slate-400 font-semibold mb-3">
+          <div className="pt-4 border-t border-white/[0.09]">
+            <h4 className="text-xs font-medium text-slate-400 mb-3">
               Traços &amp; Perks Desbloqueados
             </h4>
             <div className="divide-y divide-white/[0.08]">
@@ -615,15 +661,15 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
 
         <div className="lg:col-span-8 space-y-4">
           {state.activeRumors && state.activeRumors.length > 0 && (
-            <div className="apex-card p-5">
-              <h3 className="text-xs uppercase tracking-wider text-slate-400 font-semibold mb-3">
-                Rumores de Transferência em Circulação ({state.activeRumors.length})
+            <div className="pt-4 border-t border-white/[0.09]">
+              <h3 className="text-xs font-medium text-slate-400 mb-3">
+                Rumores de Transferência ({state.activeRumors.length})
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {state.activeRumors.map((rm) => (
                   <div key={rm.id} className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
                     <div className="flex items-center justify-between gap-2 text-xs mb-1">
-                      <span className="font-semibold text-amber-300">
+                      <span className="font-semibold text-white">
                         {rm.kind === 'player_interest'
                           ? 'Interesse em você'
                           : rm.kind === 'veteran_retire'
@@ -640,10 +686,10 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
             </div>
           )}
 
-          <div className="apex-card p-5 sm:p-6">
-          <div className="flex items-center gap-2 mb-4">
+          <div className="pt-4 border-t border-white/[0.09]">
+          <div className="flex items-center gap-2.5 mb-4">
             <Newspaper className="w-5 h-5" style={{ color: team.primaryColor }} />
-            <h2 className="font-display text-3xl font-extrabold text-white">Manchetes do Paddock</h2>
+            <h2 className="font-display text-3xl font-medium text-white">Manchetes do Paddock</h2>
           </div>
 
           {state.newsFeed.length === 0 ? (
@@ -726,11 +772,13 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
               onClick={() => setRiskyUpgrade((r) => !r)}
               className={`min-h-[44px] px-4 py-2 rounded-lg text-xs font-semibold border active:scale-[0.97] cursor-pointer ${
                 riskyUpgrade
-                  ? 'bg-amber-500/20 border-amber-500/50 text-amber-200'
+                  ? 'bg-white/[0.08] border-white/20 text-white'
                   : 'bg-white/[0.04] border-white/10 text-slate-300'
               }`}
             >
-              Desenvolvimento Arriscado (+3 pts, risco de falha): {riskyUpgrade ? 'SIM' : 'NÃO'}
+              {riskyUpgrade
+                ? 'Peça arriscada (+3 pts · 60% · +30 PR)'
+                : 'Peça segura (+2 pts · 95%)'}
             </button>
 
             <button
@@ -742,7 +790,7 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
                   : 'bg-white/[0.04] border-white/10 text-slate-300'
               }`}
             >
-              {shareUpgrade ? 'Compartilhar peça com companheiro' : 'Peça exclusiva no seu carro (-Relação)'}
+              {shareUpgrade ? 'Compartilhar peça (+4 Relação)' : 'Peça exclusiva (−8 Relação)'}
             </button>
           </div>
 
@@ -786,13 +834,13 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
           </div>
         </div>
 
-        {/* Equipe Pessoal & Investimentos do Piloto */}
+        {/* Equipe Pessoal (toggle automático) & Treino Privado (custo de oportunidade) */}
         <div className="apex-card p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
             <div>
               <h3 className="font-display text-2xl font-bold text-white">Equipe Pessoal &amp; Treino Privado</h3>
               <p className="text-sm text-slate-300">
-                Invista seu próprio salário em suporte técnico e preparo físico (saldo nunca fica negativo).
+                Automatize fisioterapeuta e engenheiro pessoal ou faça um treino extra com custo de oportunidade.
               </p>
             </div>
             <div className="px-4 py-2 rounded-xl bg-white/[0.06] border border-white/15">
@@ -803,98 +851,98 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 flex flex-col justify-between">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 flex flex-col justify-between gap-3">
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-base font-bold text-white">Treino Extra</span>
-                  <span className="text-xs font-mono-num font-bold text-emerald-300">+40 XP</span>
+                  <span className="text-base font-bold text-white">Equipe pessoal ativa</span>
+                  <span className={`text-xs font-bold ${state.personalStaffAuto ? 'text-emerald-300' : 'text-slate-400'}`}>
+                    {state.personalStaffAuto ? 'Automática ON' : 'OFF'}
+                  </span>
                 </div>
                 <p className="text-sm text-slate-300">
-                  Sessão privada de simulador e telemetria. Custo: 2% do salário anual (máx. 1 por corrida).
+                  Mantém Fisioterapeuta (+3 recuperação/GP) e Engenheiro Pessoal (auxílio de estratégia e feedback técnico) renovados automaticamente sem precisar comprar toda temporada ({formatMoneyK(expenseCosts.personalPhysio + expenseCosts.personalEngineer)}/ano se houver saldo).
+                </p>
+              </div>
+              {onTogglePersonalStaff ? (
+                <button
+                  type="button"
+                  onClick={onTogglePersonalStaff}
+                  className={`w-full min-h-[44px] py-2.5 px-4 rounded-lg text-xs font-semibold active:scale-[0.97] cursor-pointer ${
+                    state.personalStaffAuto
+                      ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-200'
+                      : 'bg-white/10 hover:bg-white/20 text-white'
+                  }`}
+                >
+                  {state.personalStaffAuto ? 'Desativar renovação automática' : 'Ativar equipe pessoal'}
+                </button>
+              ) : (
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={Boolean(state.hasPersonalPhysio) || state.player.balance < expenseCosts.personalPhysio}
+                    onClick={onHirePersonalPhysio}
+                    className="flex-1 min-h-[44px] px-3 rounded-lg bg-white/10 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    {state.hasPersonalPhysio ? 'Fisio ativo' : 'Fisio'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(state.hasPersonalEngineer) || state.player.balance < expenseCosts.personalEngineer}
+                    onClick={onHirePersonalEngineer}
+                    className="flex-1 min-h-[44px] px-3 rounded-lg bg-white/10 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    {state.hasPersonalEngineer ? 'Eng. ativo' : 'Eng.'}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 flex flex-col justify-between gap-3">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-base font-bold text-white">Treino Extra (Simulador)</span>
+                  <span className="text-xs font-mono-num font-bold text-emerald-300">
+                    +{EXTRA_TRAINING_XP} XP · −{EXTRA_TRAINING_FITNESS_COST} Físico
+                  </span>
+                </div>
+                <p className="text-sm text-slate-300">
+                  Custa <strong>{formatMoneyK(expenseCosts.extraTraining)}</strong> (4% do salário), ganha <strong>+{EXTRA_TRAINING_XP} XP</strong> e perde <strong>{EXTRA_TRAINING_FITNESS_COST} de forma</strong> que não recupera antes da próxima corrida.
                 </p>
               </div>
               <button
                 type="button"
                 disabled={trainingUsed || state.player.balance < expenseCosts.extraTraining}
                 onClick={onBuyExtraTraining}
-                className="mt-4 w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-white/10 hover:bg-white/20 active:scale-[0.97] disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
+                className="w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-white/10 hover:bg-white/20 active:scale-[0.97] disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
               >
                 {trainingUsed
                   ? 'Já realizado nesta etapa'
                   : state.player.balance < expenseCosts.extraTraining
                     ? `Saldo insuficiente (${formatMoneyK(expenseCosts.extraTraining)})`
-                    : `Realizar Treino (${formatMoneyK(expenseCosts.extraTraining)})`}
-              </button>
-            </div>
-
-            <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-base font-bold text-white">Fisioterapeuta Pessoal</span>
-                  <span className="text-xs font-mono-num font-bold text-emerald-300">+Físico &amp; Recup.</span>
-                </div>
-                <p className="text-sm text-slate-300">
-                  +8% de forma física imediata e +3% extra de recuperação por corrida na temporada (5% salário/ano).
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={Boolean(state.hasPersonalPhysio) || state.player.balance < expenseCosts.personalPhysio}
-                onClick={onHirePersonalPhysio}
-                className="mt-4 w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-white/10 hover:bg-white/20 active:scale-[0.97] disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
-              >
-                {state.hasPersonalPhysio
-                  ? 'Ativo nesta temporada ✓'
-                  : state.player.balance < expenseCosts.personalPhysio
-                    ? `Saldo insuficiente (${formatMoneyK(expenseCosts.personalPhysio)})`
-                    : `Contratar (${formatMoneyK(expenseCosts.personalPhysio)})`}
-              </button>
-            </div>
-
-            <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-base font-bold text-white">Engenheiro Pessoal</span>
-                  <span className="text-xs font-mono-num font-bold text-emerald-300">+10% RP</span>
-                </div>
-                <p className="text-sm text-slate-300">
-                  Consultor particular para extrair +10% de Pontos de Recurso por corrida na temporada (8% salário/ano).
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={Boolean(state.hasPersonalEngineer) || state.player.balance < expenseCosts.personalEngineer}
-                onClick={onHirePersonalEngineer}
-                className="mt-4 w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-white/10 hover:bg-white/20 active:scale-[0.97] disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
-              >
-                {state.hasPersonalEngineer
-                  ? 'Ativo nesta temporada ✓'
-                  : state.player.balance < expenseCosts.personalEngineer
-                    ? `Saldo insuficiente (${formatMoneyK(expenseCosts.personalEngineer)})`
-                    : `Contratar (${formatMoneyK(expenseCosts.personalEngineer)})`}
+                    : `Treinar (+${EXTRA_TRAINING_XP} XP / −${EXTRA_TRAINING_FITNESS_COST} Físico / ${formatMoneyK(expenseCosts.extraTraining)})`}
               </button>
             </div>
           </div>
         </div>
 
         {/* Facilities & Staff */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          <div className="apex-card p-5 sm:p-6">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 pt-2">
+          <div className="pt-4 border-t border-white/[0.09]">
             <div className="flex items-center gap-2 mb-4">
               <Building className="w-5 h-5 text-slate-300" />
-              <h3 className="font-display text-2xl font-bold text-white">Instalações da Sede</h3>
+              <h3 className="font-display text-2xl font-medium text-white">Instalações da Sede</h3>
             </div>
             <div className="divide-y divide-white/[0.08]">
               {(
                 [
-                  ['simulador', 'Simulador de Corrida', 'Concede +4% de XP por nível após cada GP.'],
+                  ['simulador', 'Simulador de Corrida', 'Custo: nível × 8% do salário anual. Eleva preparo e feedback técnico.'],
                   ['tunelVento', 'Túnel de Vento', 'Melhora a taxa de sucesso de P&D arriscado em Aerodinâmica.'],
                   ['academia', 'Academia & Fisiologia', 'Acelera recuperação da forma física entre etapas.'],
                 ] as const
               ).map(([key, title, desc]) => {
                 const lvl = team.facilities[key];
-                const cost = lvl * 200;
+                const cost = getFacilityUpgradeCost(state.player.salary, lvl);
                 return (
                   <div key={key} className="py-3.5 first:pt-0 last:pb-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
                     <div>
@@ -905,11 +953,11 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
                     </div>
                     <button
                       type="button"
-                      disabled={lvl >= 5 || state.resourcePoints < cost}
+                      disabled={lvl >= 5 || state.player.balance < cost}
                       onClick={() => onUpgradeFacility(key)}
                       className="min-h-[44px] px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 active:scale-[0.97] disabled:opacity-40 text-xs font-semibold text-white shrink-0 cursor-pointer"
                     >
-                      {lvl >= 5 ? 'Máximo' : `Melhorar (${cost} PR)`}
+                      {lvl >= 5 ? 'Máximo' : `Melhorar (${formatMoneyK(cost)})`}
                     </button>
                   </div>
                 );
@@ -917,10 +965,10 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
             </div>
           </div>
 
-          <div className="apex-card p-5 sm:p-6">
+          <div className="pt-4 border-t border-white/[0.09]">
             <div className="flex items-center gap-2 mb-4">
               <Users className="w-5 h-5 text-slate-300" />
-              <h3 className="font-display text-2xl font-bold text-white">Corpo Técnico (Staff)</h3>
+              <h3 className="font-display text-2xl font-medium text-white">Corpo Técnico (Staff)</h3>
             </div>
             <div className="divide-y divide-white/[0.08]">
               {team.staff.map((st) => (
@@ -946,19 +994,27 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
   // ==================== ÁRVORE DE HABILIDADES ====================
   if (tab === 'skills') {
     const tierCap = getTierSkillCap(state.tier);
+    const xpCap = getXpBankCap(state);
+    const bankFull = state.player.xp >= xpCap;
+    const avgXpPerRace = getExpectedXpPerRace(state);
     return (
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pb-6 space-y-4">
         <div className="apex-hero-card p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="font-display text-3xl font-extrabold text-white">Árvore de Habilidades</h2>
-            <p className="text-sm text-slate-300 mt-0.5">
-              Teto na categoria {state.tier}: <strong className="text-white">Nv. {tierCap}/10</strong> · Evolua até o nível 7 para desbloquear traços especiais!
+            <h2 className="font-display text-3xl sm:text-4xl font-medium text-white">Árvore de Habilidades</h2>
+            <p className="text-sm font-light text-slate-300 mt-1">
+              Teto na categoria {state.tier}: <strong className="text-white font-medium">Nv. {tierCap}/10</strong> · Ritmo atual: <strong className="text-white font-medium">~{avgXpPerRace} XP/corrida</strong> · Traço especial no Nv. 7.
             </p>
+            {bankFull && (
+              <p className="mt-2 inline-block px-3 py-1.5 rounded-lg bg-red-500/20 border border-red-500/40 text-sm font-medium text-red-200">
+                Gaste seu XP — banco cheio ({xpCap} XP). Excedente não acumula.
+              </p>
+            )}
           </div>
-          <div className="px-4 py-2.5 rounded-xl bg-white/[0.06] border border-white/15">
-            <span className="text-xs text-slate-400 block">XP Disponível</span>
-            <span className="font-display text-3xl font-extrabold text-white font-mono-num">
-              {state.player.xp} XP
+          <div className="px-4 py-2.5 rounded-lg bg-white/[0.05]">
+            <span className="text-xs text-slate-400 block">Banco de XP</span>
+            <span className={`font-display text-3xl font-medium font-mono-num ${bankFull ? 'text-red-300' : 'text-white'}`}>
+              {state.player.xp}/{xpCap} XP
             </span>
           </div>
         </div>
@@ -966,9 +1022,11 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {SKILL_TREE.map((sk) => {
             const lvl = state.player.skills[sk.key];
-            const cost = getSkillUpgradeCost(lvl);
+            const cost = getSkillUpgradeCost(lvl, state.player.skills);
             const cappedByTier = lvl >= tierCap && lvl < 10;
             const canUpgrade = lvl < tierCap && lvl < 10 && state.player.xp >= cost;
+            const xpMissing = Math.max(0, cost - state.player.xp);
+            const racesNeeded = Math.max(1, Math.ceil(xpMissing / avgXpPerRace));
             return (
               <div key={sk.key} className="apex-card p-5 flex flex-col justify-between">
                 <div>
@@ -999,6 +1057,11 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
                   <p className="text-xs text-slate-200 mt-1">
                     <span style={{ color: team.primaryColor }} className="font-semibold">Nv. 7:</span> "{sk.unlockTraitAt7}"
                   </p>
+                  {!cappedByTier && lvl < 10 && !canUpgrade && (
+                    <p className="text-xs text-slate-400 mt-2 font-mono-num">
+                      Faltam ~{racesNeeded} {racesNeeded === 1 ? 'corrida' : 'corridas'} pra esse upgrade ({xpMissing} XP)
+                    </p>
+                  )}
                 </div>
 
                 <button
@@ -1036,7 +1099,7 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
             <h2 className="font-display text-3xl font-extrabold text-white">
               Troféus &amp; Conquistas ({state.unlockedAchievements.length}/{ACHIEVEMENTS.length})
             </h2>
-            <p className="text-sm text-slate-300 mt-0.5">Cada conquista concede XP extra e fama mundial.</p>
+            <p className="text-sm text-slate-300 mt-0.5">Cada conquista concede XP extra e Popularidade.</p>
           </div>
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             {onNavigate && (
@@ -1066,7 +1129,7 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
           </div>
         </div>
 
-        <div className="apex-card overflow-hidden">
+        <div className="border-t border-white/[0.08] overflow-hidden">
           {list.length === 0 ? (
             <div className="py-12 px-4 text-center flex flex-col items-center gap-3">
               <Trophy className="w-9 h-9 text-slate-400" />
@@ -1097,7 +1160,7 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
                         <span className="uppercase font-semibold">{ach.category}</span>
                         <span aria-hidden="true">·</span>
                         <span className="text-emerald-400 font-semibold">
-                          +{ach.xpReward} XP · +{ach.fameReward} Fama
+                          +{ach.xpReward} XP · +{ach.fameReward} Pop.
                         </span>
                       </div>
                       <h4 className="text-base font-bold text-white mt-0.5">{ach.title}</h4>
@@ -1141,11 +1204,11 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
       <div className="apex-hero-card p-5 sm:p-8">
         <div className="flex items-center gap-2.5 mb-2">
           <Briefcase className="w-5 h-5" style={{ color: team.primaryColor }} />
-          <span className="text-xs uppercase tracking-wider font-semibold" style={{ color: team.primaryColor }}>
+          <span className="text-xs font-medium" style={{ color: team.primaryColor }}>
             Modo Especial Pós-Título F1
           </span>
         </div>
-        <h2 className="font-display text-3xl font-extrabold text-white mb-2">Modo Dono de Equipe</h2>
+        <h2 className="font-display text-3xl sm:text-4xl font-medium text-white mb-2">Modo Dono de Equipe</h2>
 
         {!state.player.isOwnerModeUnlocked ? (
           <div className="p-6 rounded-xl bg-white/[0.03] border border-white/10 text-center my-4 flex flex-col items-center gap-2">

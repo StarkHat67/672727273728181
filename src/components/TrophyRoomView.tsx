@@ -163,10 +163,10 @@ export const TrophyRoomView: React.FC<TrophyRoomViewProps> = ({ state, onStartRa
     accent: string;
     items: TrophyEntry[];
   }[] = [
-    { key: 'titles', label: 'Títulos de Campeonato', count: derived.totalTitles, color: '#FACC15', accent: '#CA8A04', items: derived.titles },
-    { key: 'wins', label: 'Vitórias', count: derived.totalWins, color: '#FDE047', accent: '#EAB308', items: derived.wins },
+    { key: 'titles', label: 'Títulos de Campeonato', count: derived.totalTitles, color: currentTeam.primaryColor, accent: '#FFFFFF', items: derived.titles },
+    { key: 'wins', label: 'Vitórias', count: derived.totalWins, color: '#FFFFFF', accent: currentTeam.primaryColor, items: derived.wins },
     { key: 'podiums', label: 'Pódios', count: derived.totalPodiums, color: '#E2E8F0', accent: '#94A3B8', items: derived.podiums },
-    { key: 'poles', label: 'Pole Positions', count: derived.totalPoles, color: '#C084FC', accent: '#9333EA', items: derived.poles },
+    { key: 'poles', label: 'Pole Positions', count: derived.totalPoles, color: '#CBD5E1', accent: currentTeam.primaryColor, items: derived.poles },
   ];
 
   const isEmpty =
@@ -177,26 +177,26 @@ export const TrophyRoomView: React.FC<TrophyRoomViewProps> = ({ state, onStartRa
       <div className="apex-hero-card p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
           <div>
-            <span className="text-xs uppercase tracking-wider font-semibold text-slate-400">
+            <span className="text-xs font-medium text-slate-400">
               Galeria da Carreira
             </span>
-            <h2 className="font-display text-3xl font-extrabold text-white mt-0.5 flex items-center gap-2">
-              <Trophy className="w-7 h-7 text-amber-400" />
+            <h2 className="apex-screen-title text-white mt-0.5 flex items-center gap-2.5">
+              <Trophy className="w-8 h-8 shrink-0" style={{ color: currentTeam.primaryColor }} />
               Sala de Troféus
             </h2>
-            <p className="text-sm text-slate-300 mt-0.5">
+            <p className="text-sm font-light text-slate-300 mt-1">
               Histórico físico de conquistas de {state.player.name} derivado automaticamente dos seus resultados.
             </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-white/[0.08]">
           {sections.map((s) => (
-            <div key={s.key} className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10">
-              <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold block">
+            <div key={s.key} className="py-1">
+              <span className="text-xs text-slate-400 block">
                 {s.key === 'titles' ? 'Títulos' : s.label}
               </span>
-              <span className="font-display text-3xl font-extrabold mt-0.5 block" style={{ color: s.color }}>
+              <span className="font-display text-4xl font-medium mt-0.5 block tabular-nums" style={{ color: s.color }}>
                 {s.count}
               </span>
             </div>
@@ -205,26 +205,27 @@ export const TrophyRoomView: React.FC<TrophyRoomViewProps> = ({ state, onStartRa
       </div>
 
       {isEmpty ? (
-        <div className="apex-card py-12 px-5 text-center flex flex-col items-center gap-3">
-          <Award className="w-9 h-9 text-slate-400" />
-          <p className="text-sm text-slate-300 max-w-md">
-            Sua estante ainda está vazia. Conquiste sua primeira pole position, pódio, vitória ou título para eternizar aqui!
+        <div className="py-12 px-5 border-t border-white/[0.08] text-center flex flex-col items-center gap-3">
+          <Award className="w-10 h-10 text-slate-400" />
+          <h3 className="font-display text-2xl font-medium text-white">Sala de troféus vazia</h3>
+          <p className="text-base font-light text-slate-300 max-w-md">
+            Vença sua primeira corrida, faça uma pole ou conquiste um pódio para inaugurar sua galeria.
           </p>
           <button
             type="button"
             onClick={onStartRace}
-            className="min-h-[44px] px-5 rounded-lg text-sm font-semibold text-white active:scale-[0.97] cursor-pointer"
+            className="min-h-[46px] px-6 rounded-lg text-sm font-semibold text-white active:scale-[0.97] cursor-pointer"
             style={{ backgroundColor: currentTeam.primaryColor }}
           >
             Correr fim de semana
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-8 gap-y-6">
           {sections.map((sec) => (
-            <section key={sec.key} className="apex-card p-5">
-              <div className="flex items-center justify-between gap-2 mb-3 pb-2 border-b border-white/10">
-                <h3 className="font-display text-2xl font-bold text-white flex items-center gap-2">
+            <section key={sec.key} className="pt-4 border-t border-white/[0.09]">
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <h3 className="font-display text-2xl font-medium text-white flex items-center gap-2">
                   {sec.key === 'poles' ? (
                     <Flag className="w-5 h-5" style={{ color: sec.color }} />
                   ) : (

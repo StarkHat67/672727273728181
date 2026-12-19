@@ -78,7 +78,6 @@ export interface DriverStats {
   relacaoEquipe: number; // 0-100
   formaFisica: number; // 0-100
   foco: number; // 0-100
-  fas: number; // count in thousands or raw
 }
 
 export interface PlayerProfile {
@@ -91,7 +90,6 @@ export interface PlayerProfile {
   age: number;
   personality: Personality;
   helmet: HelmetConfig;
-  livery?: CarLivery;
   livery?: CarLivery;
   skills: Record<SkillKey, number>;
   xp: number;
@@ -153,6 +151,16 @@ export interface TeamData {
   drivers: string[]; // driver ids
 }
 
+export type DriverArchetype =
+  | 'Agressivo'
+  | 'Cirúrgico'
+  | 'Calculista'
+  | 'Especialista em Chuva'
+  | 'Classificador'
+  | 'Mestre dos Pneus'
+  | 'Veterano Frio'
+  | 'Jovem Explosivo';
+
 export interface AIDriver {
   id: string;
   name: string;
@@ -170,6 +178,12 @@ export interface AIDriver {
   salary: number;
   contractYears: number;
   potential: number;
+  aggression?: number; // 35-99: overtake boldness, hard defense, incident risk
+  experience?: number; // 20-99: chaos/wet/restart composure & strategy sense
+  tyreManagement?: number; // 35-99: tyre degradation & stint flexibility
+  qualifyingPace?: number; // 35-99: single-lap peak speed (Q1/Q2/Q3)
+  pressureComposure?: number; // 35-99: resistance to mistakes under pressure
+  archetype?: DriverArchetype;
   retired?: boolean;
   isFreeAgent?: boolean;
   isPlayer?: boolean;
@@ -218,12 +232,23 @@ export interface RaceWeekendResult {
   isSprintWeekend?: boolean;
   sprintFinishPos?: number;
   sprintPoints?: number;
+  simulated?: boolean;
   podium: { driverId: string; name: string; teamId: string; color: string; pos: number }[];
   standingsSnapshot?: { driverId: string; pos: number }[];
   lapPositions?: { lap: number; positions: Record<string, number> }[];
 }
 
 export type SocialRole = 'Torcedor' | 'Jornalista' | 'Equipe' | 'Rival';
+
+export interface SocialPostChoiceOption {
+  id: 'provocar' | 'ignorar' | 'responder';
+  label: string;
+  effectSummary: string;
+  popDelta?: number;
+  moralDelta?: number;
+  rivalDelta?: number;
+  teamRelDelta?: number;
+}
 
 export interface SocialPost {
   id: string;
@@ -239,6 +264,13 @@ export interface SocialPost {
   year: number;
   round: number;
   provocative?: boolean;
+  templateId?: string;
+  choice?: {
+    prompt: string;
+    options: SocialPostChoiceOption[];
+    resolvedOptionId?: SocialPostChoiceOption['id'];
+    resolvedSummary?: string;
+  };
 }
 
 export interface CareerYearRecord {
@@ -521,6 +553,7 @@ export interface CareerState {
   calendar: string[]; // circuit ids for current season
   sprintCircuitIds?: string[]; // F1 only: 6 rotating sprint GPs per season
   seasonResults: RaceWeekendResult[];
+  simulatedRaces?: number;
   careerHistory: CareerYearRecord[];
   driverPoints: Record<string, number>;
   teamPoints: Record<string, number>;
@@ -528,9 +561,19 @@ export interface CareerState {
   exclusiveUpgrades?: Partial<CarUpgrades>;
   contractTargetPosition?: number;
   contractWinBonus?: number;
+  contractHasExitClause?: boolean;
   extraTrainingRoundKey?: string;
+  lastLivingCostK?: number;
+  lastSeasonTargetMissed?: boolean;
   hasPersonalPhysio?: boolean;
   hasPersonalEngineer?: boolean;
+  personalStaffAuto?: boolean;
+  seenHints?: {
+    pit?: boolean;
+    duel?: boolean;
+    ers?: boolean;
+    setup?: boolean;
+  };
   lastDeclineNote?: string;
   rival: RivalData | null;
   flags: Record<string, boolean>;
@@ -554,6 +597,7 @@ export interface CareerState {
   protege?: JuniorProtege | null;
   activeRegulation?: { year: number; title: string; effectLine: string; paceDeltaSec: number; wearMult: number } | null;
   pendingRegulationSummary?: RegulationSummary | null;
+  pendingTierDebut?: Tier | null;
   teammateRel?: number; // 0-100 relationship with current teammate
   ownerNegativeBudgetYears?: number;
   ownerRdAllocation?: RdAllocation;
@@ -580,6 +624,9 @@ export type MainTab =
   | 'teams'
   | 'news'
   | 'feed'
+  | 'paddock'
+  | 'car'
+  | 'career'
   | 'rd'
   | 'skills'
   | 'achievements'

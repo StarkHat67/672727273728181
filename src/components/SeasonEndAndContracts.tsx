@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react';
-import { motion } from 'framer-motion';
 import {
   ArrowLeft,
   Award,
@@ -41,7 +40,7 @@ const formatSalaryK = (k: number) =>
 
 const MOOD_META: Record<NegotiationMood, { label: string; cls: string }> = {
   frio: { label: 'Frio', cls: 'bg-red-500/15 text-red-300 border-red-500/35' },
-  neutro: { label: 'Neutro', cls: 'bg-amber-500/15 text-amber-200 border-amber-500/35' },
+  neutro: { label: 'Neutro', cls: 'bg-white/[0.08] text-white border-white/20' },
   animado: { label: 'Animado', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' },
 };
 
@@ -284,10 +283,10 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
   if (state.phase === 'RETIRED') {
     return (
       <div className="max-w-5xl mx-auto px-4 py-6 sm:py-8">
-        <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} className="apex-hero-card p-5 sm:p-8">
+        <div className="apex-slide-up apex-hero-card p-5 sm:p-8">
           <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
             <div>
-              <span className="text-xs uppercase tracking-wider font-semibold" style={{ color: team.primaryColor }}>
+              <span className="text-xs font-medium" style={{ color: team.primaryColor }}>
                 Hall da Fama & Legado
               </span>
               <h2 className="font-display text-3xl sm:text-5xl font-extrabold text-white mt-1">
@@ -319,12 +318,21 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
             ))}
           </div>
 
+          {(state.ironman || legacy.simulatedRaces > 0) && (
+            <div className="mb-6 px-4 py-2.5 rounded-lg bg-white/[0.04] border border-white/10 text-sm text-slate-200 flex items-center justify-between">
+              <span>{state.ironman ? 'Legado Ironman' : 'Registro de Carreira'}</span>
+              <span className="font-mono-num font-bold text-white">
+                Corridas simuladas: {legacy.simulatedRaces}
+              </span>
+            </div>
+          )}
+
           <div className="p-4 sm:p-5 rounded-xl bg-white/[0.03] border border-white/10 mb-6">
             <h4 className="text-sm font-semibold text-white mb-1">Final Alternativo ("E se...")</h4>
             <p className="text-sm text-slate-300 leading-relaxed">{legacy.whatIfText}</p>
           </div>
 
-          <h4 className="text-xs uppercase tracking-wider text-slate-400 font-semibold mb-2">Linha do Tempo</h4>
+          <h4 className="text-xs text-slate-400 font-medium mb-2">Linha do Tempo</h4>
           <div className="rounded-xl bg-white/[0.02] border border-white/10 divide-y divide-white/[0.08] max-h-64 overflow-y-auto mb-6">
             {state.careerHistory.map((h) => (
               <div key={h.year} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs sm:text-sm">
@@ -358,7 +366,7 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
               Começar Nova Carreira
             </button>
           </div>
-        </motion.div>
+        </div>
       </div>
     );
   }
@@ -366,10 +374,10 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
   return (
     <div className="max-w-5xl mx-auto px-4 py-6">
       {step === 'AWARDS' && (
-        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="apex-hero-card p-5 sm:p-8">
+        <div className="apex-slide-up apex-hero-card p-5 sm:p-8">
           <div className="flex items-center gap-3 mb-2">
             <Award className="w-6 h-6" style={{ color: team.primaryColor }} />
-            <span className="text-xs uppercase tracking-wider font-semibold" style={{ color: team.primaryColor }}>
+            <span className="text-xs font-medium" style={{ color: team.primaryColor }}>
               Gala de Encerramento · {state.tier} {state.year}
             </span>
           </div>
@@ -405,8 +413,22 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
             </div>
           </div>
 
+          <div className="mb-6 px-4 py-3 rounded-xl bg-white/[0.03] border border-white/10 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-200">
+            <span>
+              Custo de vida anual (automático, 12% do salário)
+              {state.contractTargetPosition !== undefined && playerRank > state.contractTargetPosition
+                ? ' · Abaixo da meta (−1 reputação)'
+                : ''}
+            </span>
+            <span className="font-mono-num font-bold text-red-300">
+              −{Math.round(state.player.salary * 0.12) >= 1000
+                ? `US$ ${(Math.round(state.player.salary * 0.12) / 1000).toFixed(2).replace('.', ',')}M`
+                : `US$ ${Math.round(state.player.salary * 0.12)}k`}
+            </span>
+          </div>
+
           {nextAge >= 34 && (
-            <div className="mb-6 p-4 rounded-xl bg-amber-500/10 border border-amber-500/35 text-sm text-amber-200 leading-relaxed">
+            <div className="mb-6 p-4 rounded-xl bg-white/[0.08] border border-white/20 text-sm text-white leading-relaxed">
               <strong>Aviso de Idade ({nextAge} anos):</strong>{' '}
               {nextAge >= 45
                 ? 'Você atingiu o limite de 45 anos nas pistas. É hora de encerrar sua carreira e eternizar seu nome no Hall da Fama.'
@@ -445,11 +467,11 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
               </button>
             )}
           </div>
-        </motion.div>
+        </div>
       )}
 
       {step === 'CONTRACTS' && activeNeg && (
-        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="apex-hero-card p-5 sm:p-8">
+        <div className="apex-slide-up apex-hero-card p-5 sm:p-8">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-5 pb-4 border-b border-white/10">
             <div className="flex items-center gap-3 min-w-0">
               <button
@@ -504,7 +526,7 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
           {/* Counter-Offer Controls */}
           {activeNeg.status === 'open' && (
             <div className="p-4 sm:p-5 rounded-xl bg-white/[0.03] border border-white/10 space-y-4 mb-5">
-              <div className="text-xs uppercase tracking-wider font-semibold text-slate-300 flex items-center gap-2">
+              <div className="text-xs font-medium text-slate-300 flex items-center gap-2">
                 <Handshake className="w-4 h-4" style={{ color: activeNeg.currentOffer.teamColor }} />
                 Sua Contraproposta
               </div>
@@ -584,7 +606,7 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
                         key={r}
                         type="button"
                         onClick={() => setTerms((t) => ({ ...t, role: r }))}
-                        className={`min-h-[44px] px-1.5 rounded-lg text-[11px] sm:text-xs font-bold border transition-all cursor-pointer ${
+                        className={`min-h-[44px] px-1.5 rounded-lg text-xs sm:text-xs font-bold border transition-all cursor-pointer ${
                           terms.role === r
                             ? 'bg-white text-black border-white'
                             : 'bg-white/[0.04] text-slate-200 border-white/10 hover:border-white/30'
@@ -597,7 +619,7 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
                 </div>
               </div>
               {visibleOffers.length === 1 && (
-                <p className="text-xs text-amber-300">
+                <p className="text-xs text-white">
                   Atenção: esta é sua última proposta na mesa. Se a equipe encerrar a negociação, restará apenas uma vaga de emergência.
                 </p>
               )}
@@ -607,7 +629,7 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
           {/* History Log */}
           {activeNeg.history.length > 0 && (
             <div className="mb-5 space-y-2">
-              <div className="text-xs uppercase tracking-wider font-semibold text-slate-400 flex items-center gap-1.5">
+              <div className="text-xs font-medium text-slate-400 flex items-center gap-1.5">
                 <MessageSquare className="w-3.5 h-3.5" />
                 Histórico da Reunião
               </div>
@@ -616,7 +638,7 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
                   <div key={h.round} className="p-3 rounded-lg bg-white/[0.03] border border-white/10 text-xs space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-white">Rodada {h.round}: Você pediu {h.playerSummary}</span>
-                      <span className={`px-2 py-0.5 rounded border text-[11px] font-bold ${MOOD_META[h.mood].cls}`}>
+                      <span className={`px-2 py-0.5 rounded border text-xs font-bold ${MOOD_META[h.mood].cls}`}>
                         {MOOD_META[h.mood].label}
                       </span>
                     </div>
@@ -668,14 +690,14 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
               )}
             </div>
           </div>
-        </motion.div>
+        </div>
       )}
 
       {step === 'CONTRACTS' && !activeNeg && (
-        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="apex-hero-card p-5 sm:p-8">
+        <div className="apex-slide-up apex-hero-card p-5 sm:p-8">
           <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
             <div>
-              <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold">
+              <span className="text-xs font-medium text-slate-400">
                 Mercado de Pilotos · Temporada {state.year + 1}
               </span>
               <h3 className="font-display text-3xl font-extrabold text-white">
@@ -695,9 +717,9 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
           </div>
 
           {negNotice && (
-            <div className="mb-4 p-3 rounded-lg bg-amber-500/10 border border-amber-500/35 text-xs sm:text-sm text-amber-200 flex items-center justify-between gap-2">
+            <div className="mb-4 p-3 rounded-lg bg-white/[0.08] border border-white/20 text-xs sm:text-sm text-white flex items-center justify-between gap-2">
               <span>{negNotice}</span>
-              <button type="button" onClick={() => setNegNotice(null)} className="text-amber-200 hover:text-white cursor-pointer">
+              <button type="button" onClick={() => setNegNotice(null)} className="text-white hover:text-white cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -736,13 +758,13 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
                     )}
 
                     {offer.isReserve && (
-                      <div className="inline-block text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 mb-2">
+                      <div className="inline-block text-xs font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-white/[0.08] text-white border border-white/20 mb-2">
                         Piloto de Testes / Reserva
                       </div>
                     )}
 
                     {offer.contractReason && (
-                      <p className="text-xs font-semibold text-amber-300/90 mb-2 leading-snug">
+                      <p className="text-xs font-semibold text-white mb-2 leading-snug">
                         {offer.contractReason}
                       </p>
                     )}
@@ -797,7 +819,7 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
           {canPickSponsor && (
             <div className="mb-6 pt-5 border-t border-white/10">
               <div className="mb-3">
-                <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold block">
+                <span className="text-xs text-slate-400 font-medium block">
                   Patrocinador Pessoal · Popularidade {popularity}/100
                 </span>
                 <p className="text-xs text-slate-300 mt-0.5">
@@ -857,7 +879,7 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
               Assinar Contrato & Avançar Temporada
             </button>
           </div>
-        </motion.div>
+        </div>
       )}
     </div>
   );

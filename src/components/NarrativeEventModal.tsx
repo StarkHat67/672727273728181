@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react';
-import { motion } from 'framer-motion';
 import { AlertTriangle, CheckCircle2, Sparkles } from 'lucide-react';
 import { evaluateEventOutcome } from '../engine/careerEngine';
 import { CareerState, EventOption, NarrativeEvent } from '../types/game';
@@ -26,13 +25,11 @@ export const NarrativeEventModal: React.FC<NarrativeEventModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-      <motion.div
+      <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="narrative-event-title"
-        initial={{ opacity: 0, scale: 0.96, y: 12 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        className="apex-hero-card p-5 sm:p-8 max-w-2xl w-full max-h-[90vh] overflow-y-auto"
+        className="apex-scale-in apex-hero-card p-5 sm:p-8 max-w-2xl w-full max-h-[90vh] overflow-y-auto"
       >
         <div className="flex items-center justify-between gap-3 mb-2">
           <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: accentColor }}>
@@ -59,7 +56,7 @@ export const NarrativeEventModal: React.FC<NarrativeEventModalProps> = ({
                   <span className="text-sm font-semibold text-white">{opt.label}</span>
                   <span
                     className={`text-xs font-semibold ${
-                      opt.riskTag === 'Alto Risco' ? 'text-amber-300' : 'text-slate-300'
+                      opt.riskTag === 'Alto Risco' ? 'text-white' : 'text-slate-300'
                     }`}
                   >
                     {opt.riskTag}
@@ -70,14 +67,12 @@ export const NarrativeEventModal: React.FC<NarrativeEventModalProps> = ({
             ))}
           </div>
         ) : (
-          <motion.div
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="p-5 rounded-xl bg-white/[0.05] border border-white/15"
+          <div
+            className="apex-fade-in p-5 rounded-xl bg-white/[0.05] border border-white/15"
           >
             <div
               className={`flex items-center gap-2 text-xs font-bold uppercase mb-2 ${
-                evaluation?.backfired ? 'text-amber-400' : 'text-emerald-400'
+                evaluation?.backfired ? 'text-white' : 'text-emerald-400'
               }`}
             >
               {evaluation?.backfired ? (
@@ -89,7 +84,7 @@ export const NarrativeEventModal: React.FC<NarrativeEventModalProps> = ({
             </div>
             <p className="text-sm text-white leading-relaxed mb-4">{selected.outcomeText}</p>
             {evaluation?.backfired && (
-              <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-amber-500/15 border border-amber-500/35 text-xs text-amber-200">
+              <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-white/[0.08] border border-white/20 text-xs text-white">
                 A escolha de alto risco sofreu contratempos nos bastidores: os ganhos positivos foram reduzidos para 40%
                 do previsto.
               </div>
@@ -102,9 +97,9 @@ export const NarrativeEventModal: React.FC<NarrativeEventModalProps> = ({
             >
               Continuar Carreira
             </button>
-          </motion.div>
+          </div>
         )}
-      </motion.div>
+      </div>
     </div>
   );
 };

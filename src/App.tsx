@@ -1,6 +1,5 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
-import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
-import { AlertTriangle, Download, ShieldAlert, Smartphone, Trophy, Volume2, VolumeX, X } from 'lucide-react';
+import { AlertTriangle, Download, MessageSquare, ShieldAlert, Smartphone, Sparkles, Trophy, Volume2, VolumeX, X } from 'lucide-react';
 import { ACHIEVEMENTS } from './data/achievements';
 import { CIRCUITS } from './data/circuits';
 import { SKILL_TREE } from './data/skills';
@@ -11,11 +10,14 @@ import {
   checkDominantClinch,
   computeLegacySummary,
   evaluateEventOutcome,
+  EXTRA_TRAINING_FITNESS_COST,
+  EXTRA_TRAINING_XP,
   finalizeSeasonAndAdvance,
   generateTransferRumors,
   getCareerRoundStamp,
   getCarUpgradeCost,
   getDriverStandings,
+  getFacilityUpgradeCost,
   getPerRaceSalary,
   getPersonalExpenseCosts,
   getPlayerOverallRating,
@@ -25,6 +27,7 @@ import {
   getSkillUpgradeCost,
   getTeamStandings,
   getTierSkillCap,
+  getXpBankCap,
   mulberry32,
   ownerHireOrSwapDriver,
   ownerReleaseTeammate,
@@ -38,7 +41,8 @@ import {
 } from './engine/careerEngine';
 import type { RaceCarState } from './engine/raceEngine';
 import { soundFX } from './engine/sound';
-import { exportSaveJSON, loadSettings, saveCareerState, saveSettings } from './engine/storage';
+import { clearWeekendSnapshot, exportSaveJSON, loadSettings, saveCareerState, saveSettings } from './engine/storage';
+import { getTierFeatures } from './engine/tierFeatures';
 import {
   ActiveSponsorContract,
   CareerState,
@@ -52,6 +56,7 @@ import {
   RaceWeekendResult,
   RdAllocation,
   SkillKey,
+  SocialPostChoiceOption,
   TeamFacilities,
 } from './types/game';
 
@@ -97,9 +102,6 @@ const ExperimentalModesHub = lazy(() =>
 const GarageView = lazy(() =>
   import('./components/GarageView').then((m) => ({ default: m.GarageView }))
 );
-const GarageView = lazy(() =>
-  import('./components/GarageView').then((m) => ({ default: m.GarageView }))
-);
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -128,8 +130,15 @@ const RIVAL_LOSS_QUOTES = [
 ];
 
 const LazyFallback = (
-  <div className="min-h-[60vh] flex items-center justify-center text-sm text-slate-400">
-    Carregando telemetria...
+  <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-6 space-y-4" aria-busy="true" aria-label="Carregando tela">
+    <div className="apex-skeleton h-8 w-44 rounded-lg" />
+    <div className="apex-skeleton h-36 w-full rounded-2xl" />
+    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+      <div className="apex-skeleton h-24 rounded-xl" />
+      <div className="apex-skeleton h-24 rounded-xl" />
+      <div className="apex-skeleton h-24 rounded-xl" />
+    </div>
+    <div className="apex-skeleton h-48 w-full rounded-xl" />
   </div>
 );
 
@@ -143,6 +152,10 @@ export default function App() {
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalledPWA, setIsInstalledPWA] = useState(false);
   const [expModeTab, setExpModeTab] = useState<'challenges' | 'daily' | 'sandbox' | null>(null);
+  const [openSimConfirmOnEnter, setOpenSimConfirmOnEnter] = useState(false);
+  const [paddockSubTab, setPaddockSubTab] = useState<'news' | 'social' | 'rumors'>('news');
+  const [carSubTab, setCarSubTab] = useState<'rd' | 'garage'>('rd');
+  const [careerSubTab, setCareerSubTab] = useState<'skills' | 'trophies' | 'achievements' | 'academy' | 'owner'>('skills');
 
   useEffect(() => {
     const standalone =
@@ -167,7 +180,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    soundFX.enabled = settings.soundEnabled;
+    soundFX.setEnabled(settings.soundEnabled);
+    soundFX.animationsEnabled = settings.animationsEnabled;
     saveSettings(settings);
   }, [settings]);
 
@@ -192,10 +206,43 @@ export default function App() {
   const pushToast = (title: string, subtitle: string, isTrophy = false) => {
     const id = `${Date.now()}_${Math.random()}`;
     setToasts((prev) => [...prev, { id, title, subtitle, isTrophy }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4400);
   };
+
+  const applyXpWithOverflow = (
+    currentXp: number,
+    gain: number,
+    cap: number,
+    notify = true
+  ): { nextXp: number; overflow: number; popGain: number } => {
+    if (gain <= 0) return { nextXp: currentXp, overflow: 0, popGain: 0 };
+    const total = currentXp + gain;
+    if (total <= cap) return { nextXp: total, overflow: 0, popGain: 0 };
+    const overflow = total - cap;
+    const popGain = Math.max(1, Math.round(overflow / 10));
+    if (notify) {
+      pushToast(
+        'Banco de XP cheio',
+        `Excedente (+${overflow} XP) convertido em Popularidade (+${popGain}).`
+      );
+    }
+    return { nextXp: cap, overflow, popGain };
+  };
+
+  const hasBlockingModal = Boolean(
+    career &&
+      (showSettingsModal ||
+        (career.phase === 'RACE_HUB' &&
+          (career.pendingTierDebut || career.pendingRegulationSummary || career.pendingEvent)))
+  );
+  const activeToast = !hasBlockingModal ? toasts[0] ?? null : null;
+
+  useEffect(() => {
+    if (!activeToast) return;
+    const timer = window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== activeToast.id));
+    }, 3600);
+    return () => window.clearTimeout(timer);
+  }, [activeToast]);
 
   const evaluateAchievements = (
     next: CareerState,
@@ -268,7 +315,7 @@ export default function App() {
 
     tryUnlock('ach_team_player', next.player.stats.relacaoEquipe >= 90);
     tryUnlock('ach_eng_bond', next.player.stats.confiancaEngenheiro >= 90);
-    tryUnlock('ach_media_star', next.player.stats.fama >= 85 && next.player.stats.fas >= 500000);
+    tryUnlock('ach_media_star', (next.player.stats.popularidade ?? 0) >= 85);
     tryUnlock('ach_first_trait', next.player.traits.length >= 2);
     tryUnlock('ach_four_traits', next.player.traits.length >= 4);
     tryUnlock('ach_millionaire', next.player.balance >= 10000);
@@ -295,15 +342,18 @@ export default function App() {
         }
       });
       soundFX.achievement();
+      const achXp = applyXpWithOverflow(next.player.xp, bonusXp, getXpBankCap(next), bonusXp > 0);
+      const nextPop = Math.min(100, (next.player.stats.popularidade ?? 30) + achXp.popGain);
       return {
         ...next,
         unlockedAchievements: Array.from(unlocked),
         player: {
           ...next.player,
-          xp: next.player.xp + bonusXp,
+          xp: achXp.nextXp,
           stats: {
             ...next.player.stats,
-            fama: Math.min(100, next.player.stats.fama + bonusFame),
+            fama: Math.min(100, next.player.stats.fama + bonusFame + achXp.popGain),
+            popularidade: nextPop,
           },
         },
       };
@@ -316,11 +366,18 @@ export default function App() {
 
   const handleStartRaceWeekend = () => {
     if (!career) return;
+    setOpenSimConfirmOnEnter(false);
     if (career.round >= career.calendar.length) {
       setCareer({ ...career, phase: 'SEASON_END' });
     } else {
       setCareer({ ...career, phase: 'WEEKEND' });
     }
+  };
+
+  const handleOpenSimulateRace = () => {
+    if (!career || career.round >= career.calendar.length) return;
+    setOpenSimConfirmOnEnter(true);
+    setCareer({ ...career, phase: 'WEEKEND' });
   };
 
   const handleCompleteWeekend = (payload: {
@@ -335,7 +392,7 @@ export default function App() {
     ignoredTeamOrder?: boolean;
     teammateRelDelta?: number;
     swapOrderEvent?: { outcome: 'accepted' | 'refused'; teammateId: string; teammateName: string; lap: number };
-    pressDeltas?: { moral: number; popularidade: number; relacaoEquipe: number };
+    pressDeltas?: { moral: number; popularidade: number; relacaoEquipe: number; rivalDelta?: number };
   }) => {
     if (!career) return;
     const team = getPlayerTeam(career);
@@ -377,37 +434,39 @@ export default function App() {
     const { lapPositions: _omitLapPositions, ...compactResult } = r;
 
     const xpGain = getRaceXpGain(career, r);
-    const prGain = getRaceRpGain(career, r);
+    const basePrGain = getRaceRpGain(career, r);
+    const prGain = career.hasPersonalEngineer ? Math.round(basePrGain * 1.1) : basePrGain;
 
     // 2.1 Trait effects on reputation, fame, morale & fans
     const hasColdMind = career.player.traits.includes('Mente Fria');
-    const hasFanIdol = career.player.traits.includes('Ídolo da Arquibancada');
     const hasMediaDarling = career.player.traits.includes('Queridinho da Mídia');
     const hasEliteAthlete = career.player.traits.includes('Atleta de Elite');
 
     const rawRepDelta = r.finishPos === 1 ? 3 : r.finishPos <= 3 ? 2 : r.finishPos <= 10 ? 1 : r.dnf ? -1 : 0;
     const repDelta = rawRepDelta < 0 && hasMediaDarling ? Math.round(rawRepDelta * 0.5) : rawRepDelta;
 
-    const rawFameDelta = r.finishPos === 1 ? 4 : r.finishPos <= 3 ? 2 : 0;
-    const fameDelta = rawFameDelta > 0 && hasMediaDarling ? rawFameDelta + 2 : rawFameDelta;
-
-    const press = payload.pressDeltas ?? { moral: 0, popularidade: 0, relacaoEquipe: 0 };
+    const press =
+      !r.simulated && payload.pressDeltas
+        ? payload.pressDeltas
+        : { moral: 0, popularidade: 0, relacaoEquipe: 0, rivalDelta: 0 };
     const rawMoralDelta = payload.moralDelta + press.moral + (r.finishPos <= 3 ? 5 : 0);
     const moralDelta = rawMoralDelta < 0 && hasColdMind ? Math.round(rawMoralDelta * 0.5) : rawMoralDelta;
-    const basePopGain = r.finishPos === 1 ? 4 : r.finishPos <= 3 ? 2 : r.finishPos <= 10 ? 1 : 0;
+    const stepToward = (val: number, target: number, step: number) =>
+      val > target ? Math.max(target, val - step) : val < target ? Math.min(target, val + step) : val;
+    const basePopDelta = r.finishPos === 1 ? 4 : r.finishPos <= 3 ? 2 : -1;
     const rawNextPop = Math.max(
       0,
-      Math.min(100, (career.player.stats.popularidade ?? 30) + basePopGain + press.popularidade)
+      Math.min(100, (career.player.stats.popularidade ?? 30) + basePopDelta + press.popularidade)
     );
     const nextLowPopStreak = rawNextPop < 20 ? (career.lowPopStreak ?? 0) + 1 : 0;
     const lowPopTeamPenalty = nextLowPopStreak >= 2 ? -1 : 0;
     const permMoralFloor = Math.min(40, 10 + (career.permanentMoralBonus ?? 0));
 
-    const rawFanGain = r.finishPos <= 3 ? 12000 : r.finishPos <= 10 ? 4500 : 1000;
-    const fanGain = hasFanIdol ? Math.round(rawFanGain * 1.25) : rawFanGain;
-
-    // 2.2 & 2.3 & 4 Inter-race physical recovery (-2 + academia + Atleta de Elite +3 + Fisio Pessoal +3)
-    const physDelta = -2 + team.facilities.academia + (hasEliteAthlete ? 3 : 0) + (career.hasPersonalPhysio ? 3 : 0);
+    // Skip inter-race physical recovery if player used Extra Training this round (-10 doesn't recover before next race)
+    const didExtraTrainingThisRound = career.extraTrainingRoundKey === `${career.year}_${career.round}`;
+    const physDelta = didExtraTrainingThisRound
+      ? 0
+      : -2 + team.facilities.academia + (hasEliteAthlete ? 3 : 0) + (career.hasPersonalPhysio ? 3 : 0);
     const nextFormaFisica = Math.max(35, Math.min(100, career.player.stats.formaFisica + physDelta));
 
     // 4. Staggered salary per race + 3% win bonus
@@ -435,7 +494,10 @@ export default function App() {
           ...nextRival,
           playerWinsH2H: nextRival.playerWinsH2H + (wonH2H ? 1 : 0),
           rivalWinsH2H: nextRival.rivalWinsH2H + (wonH2H ? 0 : 1),
-          intensity: Math.min(100, nextRival.intensity + (Math.abs(playerIdx - rivalIdx) <= 2 ? 6 : 2)),
+          intensity: Math.max(
+            0,
+            Math.min(100, nextRival.intensity + (Math.abs(playerIdx - rivalIdx) <= 2 ? 6 : 2) + (press.rivalDelta ?? 0))
+          ),
           lastQuote: quote,
         };
       }
@@ -470,6 +532,7 @@ export default function App() {
       driverPoints: newDriverPts,
       teamPoints: newTeamPts,
       seasonResults: updatedResults,
+      simulatedRaces: (career.simulatedRaces ?? 0) + (r.simulated ? 1 : 0),
       resourcePoints: career.resourcePoints + prGain,
       rival: nextRival,
       nextRacePaceBonus: 0,
@@ -521,27 +584,40 @@ export default function App() {
       ].slice(0, 40),
       player: {
         ...career.player,
-        xp: career.player.xp + xpGain,
+        xp: Math.min(getXpBankCap(career), career.player.xp + xpGain),
         balance: career.player.balance + perRaceSalary + winBonusEarned,
         stats: {
           ...career.player.stats,
           reputacao: Math.max(0, Math.min(100, career.player.stats.reputacao + repDelta)),
-          fama: Math.max(0, Math.min(100, career.player.stats.fama + fameDelta)),
-          popularidade: rawNextPop,
-          moral: Math.max(permMoralFloor, Math.min(100, career.player.stats.moral + moralDelta)),
+          fama: Math.min(
+            100,
+            rawNextPop + (career.player.xp + xpGain > getXpBankCap(career) ? Math.max(1, Math.round((career.player.xp + xpGain - getXpBankCap(career)) / 10)) : 0)
+          ),
+          popularidade: Math.min(
+            100,
+            rawNextPop + (career.player.xp + xpGain > getXpBankCap(career) ? Math.max(1, Math.round((career.player.xp + xpGain - getXpBankCap(career)) / 10)) : 0)
+          ),
+          moral: stepToward(
+            Math.max(permMoralFloor, Math.min(100, career.player.stats.moral + moralDelta)),
+            65,
+            2
+          ),
           confiancaEngenheiro: Math.max(
             10,
             Math.min(100, career.player.stats.confiancaEngenheiro + payload.trustDelta)
           ),
-          relacaoEquipe: Math.max(
-            10,
-            Math.min(
-              100,
-              career.player.stats.relacaoEquipe + payload.teamRelDelta + press.relacaoEquipe + lowPopTeamPenalty
-            )
+          relacaoEquipe: stepToward(
+            Math.max(
+              10,
+              Math.min(
+                100,
+                career.player.stats.relacaoEquipe + payload.teamRelDelta + press.relacaoEquipe + lowPopTeamPenalty
+              )
+            ),
+            60,
+            1
           ),
           formaFisica: nextFormaFisica,
-          fas: career.player.stats.fas + fanGain,
         },
       },
     };
@@ -552,6 +628,10 @@ export default function App() {
       hadIncidentWithRival: payload.swapOrderEvent?.outcome === 'refused',
       controversialPress,
     });
+    const nextPopWithArc = Math.max(
+      0,
+      Math.min(100, (updated.player.stats.popularidade ?? 30) + arcRes.popularityBonus)
+    );
     updated = {
       ...updated,
       rival: arcRes.nextRival,
@@ -560,10 +640,8 @@ export default function App() {
         ...updated.player,
         stats: {
           ...updated.player.stats,
-          popularidade: Math.max(
-            0,
-            Math.min(100, (updated.player.stats.popularidade ?? 30) + arcRes.popularityBonus)
-          ),
+          fama: nextPopWithArc,
+          popularidade: nextPopWithArc,
         },
       },
     };
@@ -641,12 +719,45 @@ export default function App() {
       };
     }
 
-    if (updated.phase === 'RACE_HUB') {
-      const rng = mulberry32(updated.seed + updated.year * 17 + updated.round * 59);
-      if (rng() < 0.55) {
+    if (career.player.xp + xpGain > getXpBankCap(career)) {
+      const ov = career.player.xp + xpGain - getXpBankCap(career);
+      pushToast(
+        'Banco de XP cheio',
+        `Excedente (+${ov} XP) convertido em Popularidade (+${Math.max(1, Math.round(ov / 10))}).`
+      );
+    }
+
+    // Milestone-driven narrative events (instead of 55% post-race RNG)
+    if (updated.phase === 'RACE_HUB' && !updated.pendingEvent) {
+      const totalCareerWins =
+        updated.careerHistory.reduce((s, h) => s + h.wins, 0) +
+        updated.seasonResults.filter((sr) => sr.finishPos === 1).length;
+      const curStandings = getDriverStandings(updated);
+      const curRank = Math.max(1, curStandings.findIndex((s) => s.driver.id === updated.player.id) + 1);
+      const raceProgress = updated.round / Math.max(1, updated.calendar.length);
+
+      const mTierDebut = r.round === 1 && !updated.flags[`milestone_tier_${updated.tier}_${updated.year}`];
+      const mFirstWin = r.finishPos === 1 && totalCareerWins === 1 && !updated.flags['milestone_first_win'];
+      const mTitleFight = raceProgress >= 0.65 && curRank <= 3 && !updated.flags[`milestone_title_${updated.year}`];
+      const mContractWindow =
+        updated.round === Math.ceil(updated.calendar.length * 0.72) &&
+        !updated.flags[`milestone_contract_${updated.year}`];
+      const mRivalHot =
+        Boolean(updated.rival && updated.rival.intensity >= 65) &&
+        !updated.flags[`milestone_rival_${updated.year}_${updated.tier}`];
+
+      let milestoneKey: string | null = null;
+      if (mFirstWin) milestoneKey = 'milestone_first_win';
+      else if (mTierDebut) milestoneKey = `milestone_tier_${updated.tier}_${updated.year}`;
+      else if (mTitleFight) milestoneKey = `milestone_title_${updated.year}`;
+      else if (mRivalHot) milestoneKey = `milestone_rival_${updated.year}_${updated.tier}`;
+      else if (mContractWindow) milestoneKey = `milestone_contract_${updated.year}`;
+
+      if (milestoneKey) {
         const ev = pickWeightedEvent(updated);
         if (ev) {
           updated.pendingEvent = ev;
+          updated.flags = { ...updated.flags, [milestoneKey]: true };
         }
       }
     }
@@ -659,6 +770,8 @@ export default function App() {
     if (r.round === 1 && updated.flags['reg_shift_year']) {
       updated = { ...updated, flags: { ...updated.flags, reg_shift_year: false } };
     }
+    clearWeekendSnapshot(career.saveSlotId);
+    setOpenSimConfirmOnEnter(false);
     setCareer(updated);
     setActiveTab('team');
 
@@ -700,12 +813,10 @@ export default function App() {
         if (k === 'fama' && delta > 0 && hasMediaDarling) {
           delta += 2;
         }
-        if (k === 'fas') {
-          if (delta > 0 && hasFanIdol) delta = Math.round(delta * 1.25);
-          nextStats.fas = Math.max(0, nextStats.fas + delta);
-        } else {
-          nextStats[k] = Math.max(0, Math.min(100, (nextStats[k] ?? (k === 'popularidade' ? 30 : 0)) + delta));
+        if ((k === 'fama' || k === 'popularidade') && delta > 0 && hasFanIdol) {
+          delta = Math.round(delta * 1.25);
         }
+        nextStats[k] = Math.max(0, Math.min(100, (nextStats[k] ?? (k === 'popularidade' ? 30 : 0)) + delta));
       });
     }
 
@@ -726,13 +837,23 @@ export default function App() {
       nextFlagTriggers[effectiveOption.effects.setFlag] = stamp;
     }
 
+    const evXpGain = effectiveOption.effects.xp
+      ? Math.max(20, Math.min(40, effectiveOption.effects.xp))
+      : 0;
+    const evXp = applyXpWithOverflow(career.player.xp, evXpGain, getXpBankCap(career));
+    if (evXp.popGain > 0) {
+      nextStats.popularidade = Math.min(100, (nextStats.popularidade ?? 30) + evXp.popGain);
+      nextStats.fama = Math.min(100, (nextStats.fama ?? 30) + evXp.popGain);
+    }
+
     let updated: CareerState = {
       ...career,
       pendingEvent: null,
       eventCooldowns: { ...career.eventCooldowns, [ev.id]: stamp },
       flags: nextFlags,
       flagTriggers: nextFlagTriggers,
-      resourcePoints: career.resourcePoints + (effectiveOption.effects.resourcePoints ?? 0),
+      resourcePoints:
+        career.resourcePoints + Math.min(60, Math.max(0, effectiveOption.effects.resourcePoints ?? 0)),
       nextRacePaceBonus: career.nextRacePaceBonus + (effectiveOption.effects.nextRaceBonus ?? 0),
       rival: career.rival
         ? {
@@ -742,7 +863,7 @@ export default function App() {
         : null,
       player: {
         ...career.player,
-        xp: career.player.xp + (effectiveOption.effects.xp ?? 0),
+        xp: evXp.nextXp,
         balance: Math.max(0, career.player.balance + balanceDelta),
         traits,
         stats: nextStats,
@@ -766,13 +887,9 @@ export default function App() {
       career.seed + career.year * 977 + career.round * 61 + branch.charCodeAt(0) * 13 + effectiveLevel
     );
 
-    // 2.3 Aero uses wind tunnel; other branches use strategist rating
-    const strategistRating = team.staff[1]?.rating ?? 75;
-    const riskyChance =
-      branch === 'aero'
-        ? Math.min(0.88, 0.6 + team.facilities.tunelVento * 0.05)
-        : Math.min(0.88, 0.58 + Math.max(0, (strategistRating - 65) * 0.009));
-    const successChance = risky ? riskyChance : 0.96;
+    // Safe part: +2 @ 95% | Risky part: +3 @ 60% (small wind-tunnel lift on aero only)
+    const tunnelBonus = branch === 'aero' ? Math.max(0, (team.facilities.tunelVento - 3) * 0.04) : 0;
+    const successChance = risky ? Math.min(0.68, 0.6 + tunnelBonus) : 0.95;
     const succeeded = rng() < successChance;
     const gain = succeeded ? (risky ? 3 : 2) : 0;
 
@@ -804,7 +921,7 @@ export default function App() {
           ...career.player.stats,
           relacaoEquipe: Math.max(
             10,
-            Math.min(100, career.player.stats.relacaoEquipe + (shareWithMate ? 2 : -4))
+            Math.min(100, career.player.stats.relacaoEquipe + (shareWithMate ? 4 : -8))
           ),
         },
       },
@@ -834,8 +951,8 @@ export default function App() {
     if (!career) return;
     const team = getPlayerTeam(career);
     const lvl = team.facilities[fac];
-    const cost = lvl * 200;
-    if (lvl >= 5 || career.resourcePoints < cost) return;
+    const cost = getFacilityUpgradeCost(career.player.salary, lvl);
+    if (lvl >= 5 || career.player.balance < cost) return;
 
     const updatedTeams = career.teams.map((t) =>
       t.id === team.id ? { ...t, facilities: { ...t.facilities, [fac]: lvl + 1 } } : t
@@ -843,8 +960,11 @@ export default function App() {
 
     let updated: CareerState = {
       ...career,
-      resourcePoints: career.resourcePoints - cost,
       teams: updatedTeams,
+      player: {
+        ...career.player,
+        balance: career.player.balance - cost,
+      },
     };
 
     if (lvl + 1 >= 5 && !updated.unlockedAchievements.includes('ach_facility_max')) {
@@ -860,7 +980,7 @@ export default function App() {
     if (!career) return;
     const cur = career.player.skills[skill];
     const tierCap = getTierSkillCap(career.tier);
-    const cost = getSkillUpgradeCost(cur);
+    const cost = getSkillUpgradeCost(cur, career.player.skills);
     if (cur >= tierCap || cur >= 10 || career.player.xp < cost) return;
 
     const nextLvl = cur + 1;
@@ -897,17 +1017,178 @@ export default function App() {
     const { extraTraining } = getPersonalExpenseCosts(career.player.salary);
     if (career.player.balance < extraTraining) return;
 
+    const xpCap = getXpBankCap(career);
+    const trXp = applyXpWithOverflow(career.player.xp, EXTRA_TRAINING_XP, xpCap);
     setCareer({
       ...career,
       extraTrainingRoundKey: roundKey,
       player: {
         ...career.player,
         balance: career.player.balance - extraTraining,
-        xp: career.player.xp + 40,
+        xp: trXp.nextXp,
+        stats: {
+          ...career.player.stats,
+          popularidade: Math.min(100, (career.player.stats.popularidade ?? 30) + trXp.popGain),
+          fama: Math.min(100, (career.player.stats.fama ?? 30) + trXp.popGain),
+          formaFisica: Math.max(35, career.player.stats.formaFisica - EXTRA_TRAINING_FITNESS_COST),
+        },
       },
     });
-    pushToast('Treino Extra Concluído!', '+40 XP adicionados ao seu perfil.');
+    pushToast(
+      'Treino Extra Concluído!',
+      trXp.popGain > 0
+        ? `XP no limite (+${trXp.popGain} Popularidade) · -${EXTRA_TRAINING_FITNESS_COST}% de forma física.`
+        : `+${EXTRA_TRAINING_XP} XP · -${EXTRA_TRAINING_FITNESS_COST}% de forma física (não recupera antes da próxima corrida).`
+    );
     soundFX.click();
+  };
+
+  const handleTogglePersonalStaff = () => {
+    if (!career) return;
+    const turningOn = !career.personalStaffAuto;
+    if (!turningOn) {
+      setCareer({ ...career, personalStaffAuto: false });
+      pushToast('Equipe Pessoal', 'Renovação automática desativada para próximas temporadas.');
+      soundFX.click();
+      return;
+    }
+
+    const costs = getPersonalExpenseCosts(career.player.salary);
+    const needPhysio = !career.hasPersonalPhysio;
+    const needEng = !career.hasPersonalEngineer;
+    const totalCost = (needPhysio ? costs.personalPhysio : 0) + (needEng ? costs.personalEngineer : 0);
+
+    if (totalCost > 0 && career.player.balance < totalCost) {
+      setCareer({ ...career, personalStaffAuto: true });
+      pushToast('Equipe Pessoal Agendada', 'Será ativada automaticamente assim que houver saldo suficiente.');
+      soundFX.click();
+      return;
+    }
+
+    setCareer({
+      ...career,
+      personalStaffAuto: true,
+      hasPersonalPhysio: true,
+      hasPersonalEngineer: true,
+      player: {
+        ...career.player,
+        balance: Math.max(0, career.player.balance - totalCost),
+        stats: {
+          ...career.player.stats,
+          formaFisica: needPhysio
+            ? Math.min(100, career.player.stats.formaFisica + 8)
+            : career.player.stats.formaFisica,
+        },
+      },
+    });
+    pushToast('Equipe Pessoal Ativa!', 'Fisio e Engenheiro Pessoal ativos e renovados automaticamente.');
+    soundFX.click();
+  };
+
+  const handleToggleSound = () => {
+    setSettings((s) => ({ ...s, soundEnabled: !s.soundEnabled }));
+  };
+
+  const handleMarkHintSeen = (hint: 'pit' | 'duel' | 'ers' | 'setup') => {
+    setCareer((prev) => {
+      if (!prev) return prev;
+      if (prev.seenHints?.[hint]) return prev;
+      return { ...prev, seenHints: { ...(prev.seenHints ?? {}), [hint]: true } };
+    });
+  };
+
+  const handleSocialChoice = (postId: string, optionId: SocialPostChoiceOption['id']) => {
+    if (!career) return;
+    const post = (career.socialFeed ?? []).find((p) => p.id === postId);
+    const opt = post?.choice?.options.find((o) => o.id === optionId);
+    if (!post || !opt || post.choice?.resolvedOptionId) return;
+
+    const nextPop = Math.max(0, Math.min(100, (career.player.stats.popularidade ?? 30) + (opt.popDelta ?? 0)));
+    const nextMoral = Math.max(10, Math.min(100, career.player.stats.moral + (opt.moralDelta ?? 0)));
+    const nextTeamRel = Math.max(10, Math.min(100, career.player.stats.relacaoEquipe + (opt.teamRelDelta ?? 0)));
+
+    setCareer({
+      ...career,
+      socialFeed: (career.socialFeed ?? []).map((p) =>
+        p.id === postId && p.choice
+          ? {
+              ...p,
+              choice: {
+                ...p.choice,
+                resolvedOptionId: optionId,
+                resolvedSummary: opt.effectSummary,
+              },
+            }
+          : p
+      ),
+      rival: career.rival
+        ? {
+            ...career.rival,
+            intensity: Math.max(0, Math.min(100, career.rival.intensity + (opt.rivalDelta ?? 0))),
+          }
+        : null,
+      player: {
+        ...career.player,
+        stats: {
+          ...career.player.stats,
+          popularidade: nextPop,
+          fama: nextPop,
+          moral: nextMoral,
+          relacaoEquipe: nextTeamRel,
+        },
+      },
+    });
+    pushToast('Resposta Publicada', opt.effectSummary);
+    soundFX.click();
+  };
+
+  const handleSaveNationality = (nationality: string, flag: string) => {
+    if (!career) return;
+    setCareer({
+      ...career,
+      player: { ...career.player, nationality, flag },
+      drivers: career.drivers.map((d) =>
+        d.id === career.player.id ? { ...d, nationality, flag } : d
+      ),
+    });
+    soundFX.click();
+  };
+
+  const handleNavigate = (tab: MainTab) => {
+    if (tab === 'feed') {
+      setPaddockSubTab('social');
+      setActiveTab('paddock');
+      return;
+    }
+    if (tab === 'news') {
+      setPaddockSubTab('news');
+      setActiveTab('paddock');
+      return;
+    }
+    if (tab === 'garage') {
+      setCarSubTab('garage');
+      setActiveTab('car');
+      return;
+    }
+    if (tab === 'rd') {
+      setCarSubTab('rd');
+      setActiveTab('car');
+      return;
+    }
+    if (tab === 'skills' || tab === 'trophies' || tab === 'achievements' || tab === 'academy' || tab === 'owner') {
+      setCareerSubTab(tab);
+      setActiveTab('career');
+      return;
+    }
+    if (tab === 'races') {
+      setActiveTab('calendar');
+      return;
+    }
+    if (tab === 'teams') {
+      setActiveTab('standings');
+      return;
+    }
+    setActiveTab(tab);
   };
 
   const handleHirePersonalPhysio = () => {
@@ -1149,39 +1430,6 @@ export default function App() {
     pushToast('Capacete Atualizado', 'Novo design salvo no seu perfil.');
   };
 
-  const handleSaveLivery = (livery: CarLivery, costK: number) => {
-    if (!career) return;
-    if (costK > 0 && career.player.balance < costK) {
-      pushToast('Saldo Insuficiente', 'Você não tem saldo para esse acabamento especial.');
-      return;
-    }
-    setCareer({
-      ...career,
-      player: {
-        ...career.player,
-        balance: Math.max(0, career.player.balance - costK),
-        number: livery.carNumber,
-        livery,
-      },
-    });
-    soundFX.click();
-    pushToast('Pintura Atualizada', costK > 0 ? 'Acabamento especial desbloqueado!' : 'Visual salvo no carro.');
-  };
-
-  const handleSaveHelmet = (helmet: HelmetConfig, number: number) => {
-    if (!career) return;
-    setCareer({
-      ...career,
-      player: {
-        ...career.player,
-        number,
-        helmet: { ...helmet, number },
-      },
-    });
-    soundFX.click();
-    pushToast('Capacete Atualizado', 'Novo design salvo no seu perfil.');
-  };
-
   const handleExportSave = () => {
     if (!career || career.ironman) return;
     const data = exportSaveJSON(career);
@@ -1197,47 +1445,62 @@ export default function App() {
 
   if (!career) {
     return (
-      <MotionConfig reducedMotion={settings.animationsEnabled ? 'user' : 'always'}>
-        <Suspense fallback={LazyFallback}>
-          {expModeTab !== null ? (
-            <ExperimentalModesHub initialTab={expModeTab} onBack={() => setExpModeTab(null)} />
-          ) : (
-            <TitleAndCreate
-              onStartCareer={(s) => {
-                setExpModeTab(null);
-                setCareer(s);
-                setActiveTab('team');
-              }}
-              onOpenExperimentalMode={(tab) => setExpModeTab(tab)}
-            />
-          )}
-        </Suspense>
-      </MotionConfig>
+      <Suspense fallback={LazyFallback}>
+        {expModeTab !== null ? (
+          <ExperimentalModesHub initialTab={expModeTab} onBack={() => setExpModeTab(null)} />
+        ) : (
+          <TitleAndCreate
+            onStartCareer={(s) => {
+              setExpModeTab(null);
+              setCareer(s);
+              setActiveTab('team');
+            }}
+            onOpenExperimentalMode={(tab) => setExpModeTab(tab)}
+          />
+        )}
+      </Suspense>
     );
   }
 
   const accent = activeTeam?.primaryColor ?? '#E10600';
   const currentCircuit = CIRCUITS.find((c) => c.id === career.calendar[career.round]) ?? CIRCUITS[0];
 
+  if (expModeTab !== null) {
+    return (
+      <Suspense fallback={LazyFallback}>
+        <ExperimentalModesHub initialTab={expModeTab} onBack={() => setExpModeTab(null)} />
+      </Suspense>
+    );
+  }
+
   if (career.phase === 'WEEKEND') {
     return (
-      <MotionConfig reducedMotion={settings.animationsEnabled ? 'user' : 'always'}>
-        <Suspense fallback={LazyFallback}>
-          <RaceWeekendView
-            state={career}
-            circuit={currentCircuit}
-            initialSpeed={settings.raceSpeed}
-            animationsEnabled={settings.animationsEnabled}
-            onComplete={handleCompleteWeekend}
-            onCancel={career.ironman ? undefined : () => setCareer({ ...career, phase: 'RACE_HUB' })}
-          />
-        </Suspense>
-      </MotionConfig>
+      <Suspense fallback={LazyFallback}>
+        <RaceWeekendView
+          state={career}
+          circuit={currentCircuit}
+          initialSpeed={settings.raceSpeed}
+          openSimulateConfirm={openSimConfirmOnEnter}
+          animationsEnabled={settings.animationsEnabled}
+          soundEnabled={settings.soundEnabled}
+          onToggleSound={handleToggleSound}
+          onMarkHintSeen={handleMarkHintSeen}
+          onComplete={handleCompleteWeekend}
+          onCancel={
+            career.ironman
+              ? undefined
+              : () => {
+                  clearWeekendSnapshot(career.saveSlotId);
+                  setOpenSimConfirmOnEnter(false);
+                  setCareer({ ...career, phase: 'RACE_HUB' });
+                }
+          }
+        />
+      </Suspense>
     );
   }
 
   return (
-    <MotionConfig reducedMotion={settings.animationsEnabled ? 'user' : 'always'}>
       <div
         className="min-h-screen bg-[#08090C] text-[#F1F5F9] relative overflow-x-hidden"
         style={{
@@ -1252,14 +1515,17 @@ export default function App() {
           }}
         />
 
-        <div className="relative z-10 pb-24 md:pb-10">
-          <Suspense fallback={<div className="h-16" />}>
+        <div className="relative z-10 pb-24 md:pb-8 md:pl-[68px]">
+          <Suspense fallback={<div className="h-14 md:hidden" />}>
             <TopNavBar
               state={career}
               activeTab={activeTab}
-              onSelectTab={setActiveTab}
+              soundEnabled={settings.soundEnabled}
+              onToggleSound={handleToggleSound}
+              onSelectTab={handleNavigate}
               onBackToTitle={() => setCareer(null)}
               onOpenSettings={() => setShowSettingsModal(true)}
+              onOpenExperimentalModes={() => setExpModeTab('challenges')}
             />
           </Suspense>
 
@@ -1293,14 +1559,10 @@ export default function App() {
               />
             </Suspense>
           ) : (
-            <AnimatePresence mode="wait">
-              <motion.main
-                key={activeTab}
-                initial={settings.animationsEnabled ? { opacity: 0, y: 8 } : false}
-                animate={{ opacity: 1, y: 0 }}
-                exit={settings.animationsEnabled ? { opacity: 0, y: -6 } : undefined}
-                transition={{ duration: settings.animationsEnabled ? 0.18 : 0 }}
-              >
+            <main
+              key={activeTab}
+              className={settings.animationsEnabled ? 'apex-fade-in' : ''}
+            >
                 {activeTab === 'team' ? (
                   <Suspense fallback={LazyFallback}>
                     <DashboardHome
@@ -1308,86 +1570,295 @@ export default function App() {
                       showTutorial={settings.showTutorial}
                       animationsEnabled={settings.animationsEnabled}
                       onStartRaceWeekend={handleStartRaceWeekend}
-                      onNavigate={setActiveTab}
+                      onSimulateRace={handleOpenSimulateRace}
+                      onNavigate={handleNavigate}
                       onDismissTutorial={() => setCareer({ ...career, tutorialStep: 0 })}
                     />
                   </Suspense>
-                ) : activeTab === 'feed' ? (
-                  <Suspense fallback={LazyFallback}>
-                    <SocialFeedView state={career} onStartRace={handleStartRaceWeekend} />
-                  </Suspense>
-                ) : activeTab === 'trophies' ? (
-                  <Suspense fallback={LazyFallback}>
-                    <TrophyRoomView state={career} onStartRace={handleStartRaceWeekend} />
-                  </Suspense>
-                ) : activeTab === 'academy' ? (
-                  <Suspense fallback={LazyFallback}>
-                    <AcademyView
-                      state={career}
-                      onRecruit={handleRecruitProtege}
-                      onStartRace={handleStartRaceWeekend}
-                    />
-                  </Suspense>
-                ) : activeTab === 'owner' ? (
-                  <Suspense fallback={LazyFallback}>
-                    <OwnerModeView
-                      state={career}
-                      onStartRace={handleStartRaceWeekend}
-                      onActivateOwnerMode={handleActivateOwnerMode}
-                      onOwnerHireDriver={handleOwnerHireDriver}
-                      onOwnerReleaseTeammate={handleOwnerReleaseTeammate}
-                      onOwnerUpgradeStaff={handleOwnerUpgradeStaff}
-                      onOwnerUpgradeFacility={handleOwnerUpgradeFacility}
-                      onOwnerSetRdAllocation={handleOwnerSetRdAllocation}
-                      onUpgradeCar={handleUpgradeCar}
-                    />
-                  </Suspense>
-                ) : activeTab === 'garage' ? (
-                  <Suspense fallback={LazyFallback}>
-                    <GarageView
-                      state={career}
-                      animationsEnabled={settings.animationsEnabled}
-                      onSaveLivery={handleSaveLivery}
-                      onSaveHelmet={handleSaveHelmet}
-                      onNavigate={setActiveTab}
-                    />
-                  </Suspense>
-                ) : activeTab === 'garage' ? (
-                  <Suspense fallback={LazyFallback}>
-                    <GarageView
-                      state={career}
-                      animationsEnabled={settings.animationsEnabled}
-                      onSaveLivery={handleSaveLivery}
-                      onSaveHelmet={handleSaveHelmet}
-                      onNavigate={setActiveTab}
-                    />
-                  </Suspense>
+                ) : activeTab === 'paddock' || activeTab === 'feed' || activeTab === 'news' ? (
+                  <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-2 md:pt-8 pb-6 space-y-6">
+                    <div className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-white/[0.08]">
+                      <h1 className="apex-screen-title text-white">Paddock</h1>
+                      <div className="flex p-1 rounded-lg bg-white/5 border border-white/10">
+                        {([
+                          ['news', 'Notícias'],
+                          ['social', 'Social'],
+                          ['rumors', `Rumores (${(career.activeRumors ?? []).length})`],
+                        ] as const).map(([id, label]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => setPaddockSubTab(id)}
+                            className={`min-h-[42px] px-4 rounded-lg text-xs font-semibold cursor-pointer ${
+                              paddockSubTab === id ? 'bg-white text-black' : 'text-slate-300'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <Suspense fallback={LazyFallback}>
+                      {paddockSubTab === 'social' ? (
+                        <SocialFeedView
+                          state={career}
+                          embedded
+                          onStartRace={handleStartRaceWeekend}
+                          onSocialChoice={handleSocialChoice}
+                        />
+                      ) : paddockSubTab === 'rumors' ? (
+                        <div className="py-2 space-y-3">
+                          {(career.activeRumors ?? []).length === 0 ? (
+                            <div className="py-10 px-4 text-center flex flex-col items-center gap-3">
+                              <MessageSquare className="w-8 h-8 text-slate-400" />
+                              <p className="text-sm text-slate-300">
+                                Nenhum rumor de transferência ativo ainda. Novos bastidores surgem ao longo da temporada.
+                              </p>
+                              <button
+                                type="button"
+                                onClick={handleStartRaceWeekend}
+                                className="min-h-[44px] px-5 rounded-lg text-sm font-semibold text-white active:scale-[0.97] cursor-pointer"
+                                style={{ backgroundColor: accent }}
+                              >
+                                Correr fim de semana
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                              {(career.activeRumors ?? []).map((rm) => (
+                                <div key={rm.id} className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
+                                  <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                                    <span className="font-semibold text-white">
+                                      {rm.kind === 'player_interest'
+                                        ? 'Interesse em você'
+                                        : rm.kind === 'veteran_retire'
+                                          ? 'Aposentadoria'
+                                          : 'Mercado IA'}
+                                    </span>
+                                    <span className="text-slate-400 capitalize">{rm.status}</span>
+                                  </div>
+                                  <div className="text-sm font-bold text-white leading-snug">{rm.headline}</div>
+                                  <p className="text-xs text-slate-300 mt-1 leading-relaxed">{rm.summary}</p>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <SecondaryViews
+                          state={career}
+                          tab="news"
+                          onStartRace={handleStartRaceWeekend}
+                          onNavigate={handleNavigate}
+                          onUpgradeCar={handleUpgradeCar}
+                          onUpgradeFacility={handleUpgradeFacility}
+                          onUpgradeSkill={handleUpgradeSkill}
+                          onBuyExtraTraining={handleBuyExtraTraining}
+                          onTogglePersonalStaff={handleTogglePersonalStaff}
+                          onHirePersonalPhysio={handleHirePersonalPhysio}
+                          onHirePersonalEngineer={handleHirePersonalEngineer}
+                          onActivateOwnerMode={handleActivateOwnerMode}
+                          onOwnerHireDriver={handleOwnerHireDriver}
+                          onResolveRivalArc={handleResolveRivalArc}
+                        />
+                      )}
+                    </Suspense>
+                  </div>
+                ) : activeTab === 'car' || activeTab === 'rd' || activeTab === 'garage' ? (
+                  <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-2 md:pt-8 pb-6 space-y-6">
+                    <div className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-white/[0.08]">
+                      <h1 className="apex-screen-title text-white">Carro &amp; Garagem</h1>
+                      <div className="flex p-1 rounded-lg bg-white/5 border border-white/10">
+                        <button
+                          type="button"
+                          onClick={() => setCarSubTab('rd')}
+                          className={`min-h-[42px] px-4 rounded-lg text-xs font-semibold cursor-pointer ${
+                            carSubTab === 'rd' ? 'bg-white text-black' : 'text-slate-300'
+                          }`}
+                        >
+                          P&amp;D &amp; Equipe
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCarSubTab('garage')}
+                          className={`min-h-[42px] px-4 rounded-lg text-xs font-semibold cursor-pointer ${
+                            carSubTab === 'garage' ? 'bg-white text-black' : 'text-slate-300'
+                          }`}
+                        >
+                          Garagem 2.5D &amp; Pintura
+                        </button>
+                      </div>
+                    </div>
+
+                    <Suspense fallback={LazyFallback}>
+                      {carSubTab === 'garage' ? (
+                        <GarageView
+                          state={career}
+                          embedded
+                          animationsEnabled={settings.animationsEnabled}
+                          onSaveLivery={handleSaveLivery}
+                          onSaveHelmet={handleSaveHelmet}
+                          onSaveNationality={handleSaveNationality}
+                          onNavigate={handleNavigate}
+                        />
+                      ) : (
+                        <SecondaryViews
+                          state={career}
+                          tab="rd"
+                          onStartRace={handleStartRaceWeekend}
+                          onNavigate={handleNavigate}
+                          onUpgradeCar={handleUpgradeCar}
+                          onUpgradeFacility={handleUpgradeFacility}
+                          onUpgradeSkill={handleUpgradeSkill}
+                          onBuyExtraTraining={handleBuyExtraTraining}
+                          onTogglePersonalStaff={handleTogglePersonalStaff}
+                          onHirePersonalPhysio={handleHirePersonalPhysio}
+                          onHirePersonalEngineer={handleHirePersonalEngineer}
+                          onActivateOwnerMode={handleActivateOwnerMode}
+                          onOwnerHireDriver={handleOwnerHireDriver}
+                          onResolveRivalArc={handleResolveRivalArc}
+                        />
+                      )}
+                    </Suspense>
+                  </div>
+                ) : activeTab === 'career' || activeTab === 'skills' || activeTab === 'trophies' || activeTab === 'achievements' || activeTab === 'academy' || activeTab === 'owner' ? (
+                  <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-2 md:pt-8 pb-6 space-y-6">
+                    <div className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-white/[0.08]">
+                      <h1 className="apex-screen-title text-white">Carreira</h1>
+                      <div className="flex flex-wrap p-1 rounded-lg bg-white/5 border border-white/10 gap-0.5">
+                        {([
+                          ['skills', 'Habilidades'],
+                          ['trophies', 'Troféus'],
+                          ['achievements', 'Conquistas'],
+                          ['academy', 'Academia'],
+                          ...(career.player.isOwnerModeUnlocked ? ([['owner', 'Dono']] as const) : []),
+                        ] as const).map(([id, label]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => setCareerSubTab(id)}
+                            className={`min-h-[42px] px-3.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                              careerSubTab === id ? 'bg-white text-black' : 'text-slate-300'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <Suspense fallback={LazyFallback}>
+                      {careerSubTab === 'trophies' ? (
+                        <TrophyRoomView state={career} onStartRace={handleStartRaceWeekend} />
+                      ) : careerSubTab === 'academy' ? (
+                        <AcademyView
+                          state={career}
+                          onRecruit={handleRecruitProtege}
+                          onStartRace={handleStartRaceWeekend}
+                        />
+                      ) : careerSubTab === 'owner' ? (
+                        <OwnerModeView
+                          state={career}
+                          onStartRace={handleStartRaceWeekend}
+                          onActivateOwnerMode={handleActivateOwnerMode}
+                          onOwnerHireDriver={handleOwnerHireDriver}
+                          onOwnerReleaseTeammate={handleOwnerReleaseTeammate}
+                          onOwnerUpgradeStaff={handleOwnerUpgradeStaff}
+                          onOwnerUpgradeFacility={handleOwnerUpgradeFacility}
+                          onOwnerSetRdAllocation={handleOwnerSetRdAllocation}
+                          onUpgradeCar={handleUpgradeCar}
+                        />
+                      ) : (
+                        <SecondaryViews
+                          state={career}
+                          tab={careerSubTab}
+                          onStartRace={handleStartRaceWeekend}
+                          onNavigate={handleNavigate}
+                          onUpgradeCar={handleUpgradeCar}
+                          onUpgradeFacility={handleUpgradeFacility}
+                          onUpgradeSkill={handleUpgradeSkill}
+                          onBuyExtraTraining={handleBuyExtraTraining}
+                          onTogglePersonalStaff={handleTogglePersonalStaff}
+                          onHirePersonalPhysio={handleHirePersonalPhysio}
+                          onHirePersonalEngineer={handleHirePersonalEngineer}
+                          onActivateOwnerMode={handleActivateOwnerMode}
+                          onOwnerHireDriver={handleOwnerHireDriver}
+                          onResolveRivalArc={handleResolveRivalArc}
+                        />
+                      )}
+                    </Suspense>
+                  </div>
                 ) : (
-                  <Suspense fallback={LazyFallback}>
-                    <SecondaryViews
-                      state={career}
-                      tab={activeTab}
-                      onStartRace={handleStartRaceWeekend}
-                      onNavigate={setActiveTab}
-                      onUpgradeCar={handleUpgradeCar}
-                      onUpgradeFacility={handleUpgradeFacility}
-                      onUpgradeSkill={handleUpgradeSkill}
-                      onBuyExtraTraining={handleBuyExtraTraining}
-                      onHirePersonalPhysio={handleHirePersonalPhysio}
-                      onHirePersonalEngineer={handleHirePersonalEngineer}
-                      onActivateOwnerMode={handleActivateOwnerMode}
-                      onOwnerHireDriver={handleOwnerHireDriver}
-                      onResolveRivalArc={handleResolveRivalArc}
-                    />
-                  </Suspense>
+                  <div className="md:pt-6">
+                    <Suspense fallback={LazyFallback}>
+                      <SecondaryViews
+                        state={career}
+                        tab={activeTab}
+                        onStartRace={handleStartRaceWeekend}
+                        onNavigate={handleNavigate}
+                        onUpgradeCar={handleUpgradeCar}
+                        onUpgradeFacility={handleUpgradeFacility}
+                        onUpgradeSkill={handleUpgradeSkill}
+                        onBuyExtraTraining={handleBuyExtraTraining}
+                        onTogglePersonalStaff={handleTogglePersonalStaff}
+                        onHirePersonalPhysio={handleHirePersonalPhysio}
+                        onHirePersonalEngineer={handleHirePersonalEngineer}
+                        onActivateOwnerMode={handleActivateOwnerMode}
+                        onOwnerHireDriver={handleOwnerHireDriver}
+                        onResolveRivalArc={handleResolveRivalArc}
+                      />
+                    </Suspense>
+                  </div>
                 )}
-              </motion.main>
-            </AnimatePresence>
+            </main>
           )}
         </div>
 
+      {/* Category Promotion Debut Modal */}
+      {career.pendingTierDebut && career.phase === 'RACE_HUB' && (() => {
+        const debutFeat = getTierFeatures(career.pendingTierDebut);
+        return (
+          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="tier-debut-title"
+              className="apex-scale-in apex-hero-card p-6 sm:p-8 max-w-lg w-full space-y-4"
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider" style={{ color: accent }}>
+                <Sparkles className="w-4 h-4" />
+                Estreia na {career.pendingTierDebut}
+              </div>
+              <h3 id="tier-debut-title" className="font-display text-3xl font-bold text-white">
+                {debutFeat.debutTitle}
+              </h3>
+              <p className="text-sm text-slate-200 leading-relaxed">
+                {debutFeat.debutSummary}
+              </p>
+              <ul className="space-y-2 text-sm text-slate-300 bg-white/[0.04] border border-white/10 rounded-xl p-4">
+                {(debutFeat.debutBullets ?? []).map((b, i) => (
+                  <li key={i} className="flex items-start gap-2">
+                    <span className="w-1.5 h-1.5 rounded-full mt-2 shrink-0" style={{ backgroundColor: accent }} />
+                    <span>{b}</span>
+                  </li>
+                ))}
+              </ul>
+              <button
+                type="button"
+                onClick={() => setCareer({ ...career, pendingTierDebut: null })}
+                className="w-full min-h-[48px] px-6 py-3 rounded-lg text-white text-sm font-semibold active:scale-[0.98] cursor-pointer"
+                style={{ backgroundColor: accent }}
+              >
+                Entendi — vamos correr
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Regulation Change Modal (every 4 years in F1) */}
-      {career.pendingRegulationSummary && career.phase === 'RACE_HUB' && (
+      {career.pendingRegulationSummary && career.phase === 'RACE_HUB' && !career.pendingTierDebut && (
         <Suspense fallback={null}>
           <RegulationModal
             regulation={career.pendingRegulationSummary}
@@ -1398,7 +1869,7 @@ export default function App() {
       )}
 
       {/* Narrative Event Modal */}
-      {career.pendingEvent && career.phase === 'RACE_HUB' && !career.pendingRegulationSummary && (
+      {career.pendingEvent && career.phase === 'RACE_HUB' && !career.pendingRegulationSummary && !career.pendingTierDebut && (
         <Suspense fallback={null}>
           <NarrativeEventModal
             state={career}
@@ -1494,8 +1965,8 @@ export default function App() {
               </div>
 
               {career.ironman && (
-                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center gap-2 text-xs text-amber-200">
-                  <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400" />
+                <div className="p-3 rounded-xl bg-white/[0.08] border border-white/20 flex items-center gap-2 text-xs text-white">
+                  <ShieldAlert className="w-4 h-4 shrink-0 text-white" />
                   <span>Modo Ironman ativo: exportação e exclusão de save ficam bloqueadas.</span>
                 </div>
               )}
@@ -1547,27 +2018,29 @@ export default function App() {
         </div>
       )}
 
-      {/* Toast Notifications (positioned safely above mobile bottom nav) */}
-      <div className="fixed bottom-24 md:bottom-5 left-4 right-4 sm:left-auto sm:right-5 z-50 space-y-2.5 sm:max-w-xs sm:w-full pointer-events-none">
-        <AnimatePresence>
-          {toasts.map((t) => (
-            <motion.div
-              key={t.id}
-              initial={settings.animationsEnabled ? { opacity: 0, x: 24 } : false}
-              animate={{ opacity: 1, x: 0 }}
-              exit={settings.animationsEnabled ? { opacity: 0, x: 24 } : undefined}
-              className="apex-card px-4 py-3 shadow-2xl border border-white/20 flex items-start gap-3 pointer-events-auto"
+      {/* Toast Queue: strictly one notification at a time, paused during modals */}
+      {activeToast && (
+        <div className="fixed top-4 right-4 sm:top-5 sm:right-5 z-50 max-w-[calc(100vw-2rem)] sm:max-w-xs w-full pointer-events-none">
+          <div
+            key={activeToast.id}
+            className="apex-slide-up apex-card px-4 py-3 shadow-2xl border border-white/20 flex items-start gap-3 pointer-events-auto"
+          >
+            {activeToast.isTrophy && <Trophy className="w-5 h-5 shrink-0 mt-0.5" style={{ color: accent }} />}
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-bold text-white">{activeToast.title}</div>
+              <div className="text-xs text-slate-300 mt-0.5">{activeToast.subtitle}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setToasts((prev) => prev.filter((t) => t.id !== activeToast.id))}
+              className="p-1 text-slate-400 hover:text-white cursor-pointer shrink-0"
+              aria-label="Fechar aviso"
             >
-              {t.isTrophy && <Trophy className="w-5 h-5 shrink-0 mt-0.5" style={{ color: accent }} />}
-              <div>
-                <div className="text-sm font-bold text-white">{t.title}</div>
-                <div className="text-xs text-slate-300 mt-0.5">{t.subtitle}</div>
-              </div>
-            </motion.div>
-          ))}
-        </AnimatePresence>
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
       </div>
-      </div>
-    </MotionConfig>
   );
 }

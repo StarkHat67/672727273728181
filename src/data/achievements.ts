@@ -51,7 +51,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   { id: 'ach_team_order_rebel', title: 'Multi 21!', description: 'Ignore uma ordem de equipe e vença a posição na pista.', category: 'Rivalidade', xpReward: 200, fameReward: 6, icon: 'AlertCircle' },
   { id: 'ach_team_player', title: 'Espírito de Garagem', description: 'Atinja 90+ de relação com a equipe.', category: 'Rivalidade', xpReward: 160, fameReward: 5, icon: 'Users' },
   { id: 'ach_eng_bond', title: 'Sintonia Fina', description: 'Atinja 90+ de confiança com o engenheiro de corrida.', category: 'Rivalidade', xpReward: 160, fameReward: 4, icon: 'Radio' },
-  { id: 'ach_media_star', title: 'Queridinho da Mídia', description: 'Atinja 85+ de fama com mais de 500 mil fãs.', category: 'Rivalidade', xpReward: 250, fameReward: 10, icon: 'Mic' },
+  { id: 'ach_media_star', title: 'Queridinho da Mídia', description: 'Atinja 85+ de Popularidade.', category: 'Rivalidade', xpReward: 250, fameReward: 10, icon: 'Mic' },
   { id: 'ach_secret_deal', title: 'Café às Escuras', description: 'Feche um contrato através de reunião secreta com equipe rival.', category: 'Rivalidade', xpReward: 240, fameReward: 6, icon: 'EyeOff' },
   { id: 'ach_first_trait', title: 'Identidade na Pista', description: 'Desbloqueie seu segundo traço especial de piloto.', category: 'Rivalidade', xpReward: 120, fameReward: 3, icon: 'Sparkles' },
   { id: 'ach_four_traits', title: 'Piloto Completo', description: 'Possua 4 ou mais traços desbloqueados.', category: 'Rivalidade', xpReward: 350, fameReward: 10, icon: 'Award' },

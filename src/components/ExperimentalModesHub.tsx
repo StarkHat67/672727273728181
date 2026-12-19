@@ -48,6 +48,7 @@ import {
   RaceCarState,
   simulateSingleLap,
 } from '../engine/raceEngine';
+import { getTrackPathCache, interpolateTrackPoint } from '../engine/trackGeometry';
 import {
   CareerState,
   Difficulty,
@@ -75,10 +76,10 @@ const WEATHER_LABELS: Record<WeatherCondition, string> = {
 };
 
 const WEATHER_BADGE_CLASS: Record<WeatherCondition, string> = {
-  SECO: 'bg-amber-500/15 text-amber-300 border-amber-400/30',
-  GAROA: 'bg-sky-500/15 text-sky-300 border-sky-400/30',
+  SECO: 'bg-white/[0.08] text-white border-white/20',
+  GAROA: 'bg-white/[0.08] text-slate-200 border-white/20',
   CHUVA_FORTE: 'bg-blue-500/20 text-blue-200 border-blue-400/40',
-  SECANDO: 'bg-cyan-500/15 text-cyan-200 border-cyan-400/30',
+  SECANDO: 'bg-white/[0.08] text-slate-200 border-white/20',
 };
 
 const COMPOUND_META: Record<TireCompound, { short: string; color: string; label: string }> = {
@@ -90,16 +91,16 @@ const COMPOUND_META: Record<TireCompound, { short: string; color: string; label:
 };
 
 const MEDAL_STYLE: Record<Exclude<MedalTier, null>, { label: string; cls: string }> = {
-  ouro: { label: 'Ouro', cls: 'bg-yellow-500/20 text-yellow-300 border-yellow-400/40' },
+  ouro: { label: 'Ouro', cls: 'bg-white/[0.08] text-white border-white/20' },
   prata: { label: 'Prata', cls: 'bg-slate-300/20 text-slate-200 border-slate-300/40' },
-  bronze: { label: 'Bronze', cls: 'bg-amber-700/25 text-amber-300 border-amber-600/40' },
+  bronze: { label: 'Bronze', cls: 'bg-white/[0.08] text-white border-white/20' },
 };
 
 const FLAG_STYLE: Record<FlagState, { label: string; cls: string }> = {
   VERDE: { label: 'Verde', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30' },
-  AMARELA: { label: 'Amarela', cls: 'bg-yellow-500/20 text-yellow-300 border-yellow-400/40' },
-  VSC: { label: 'VSC', cls: 'bg-amber-500/20 text-amber-200 border-amber-400/40' },
-  SC: { label: 'Safety Car', cls: 'bg-orange-500/25 text-orange-200 border-orange-400/50' },
+  AMARELA: { label: 'Amarela', cls: 'bg-white/[0.08] text-white border-white/20' },
+  VSC: { label: 'VSC', cls: 'bg-white/[0.08] text-white border-white/20' },
+  SC: { label: 'Safety Car', cls: 'bg-white/[0.08] text-white border-white/20' },
   VERMELHA: { label: 'Vermelha', cls: 'bg-red-600/25 text-red-200 border-red-400/50' },
 };
 
@@ -274,14 +275,10 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
   const hadRedFlagRef = useRef<boolean>(false);
   const rainScriptedRef = useRef<boolean>(false);
   const scScriptedRef = useRef<boolean>(false);
-  const pathRef = useRef<SVGPathElement | null>(null);
-  const [pathLen, setPathLen] = useState(0);
-
-  useEffect(() => {
-    if (pathRef.current) {
-      setPathLen(pathRef.current.getTotalLength());
-    }
-  }, [config.circuit.svgPath]);
+  const trackCache = useMemo(
+    () => getTrackPathCache(config.circuit.svgPath, 200),
+    [config.circuit.svgPath]
+  );
 
   const finishRace = (latestCars: RaceCarState[]) => {
     const fin = finalizeRaceResults(
@@ -294,6 +291,7 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
         wasWet: wasWetRef.current,
         hadRedFlag: hadRedFlagRef.current,
         isSprint: false,
+        exemptTwoCompound: true,
       }
     );
     const pCar = fin.finalOrder.find((c) => c.isPlayer) ?? fin.finalOrder[0];
@@ -397,6 +395,7 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
       pendingPitTimeSec: pendingPit ? 2.4 + rngRef.current() * 0.9 : null,
       wasWetSoFar: wasWetRef.current,
       hadRedFlagSoFar: hadRedFlagRef.current,
+      exemptTwoCompound: true,
       rng: rngRef.current,
     });
 
@@ -438,6 +437,7 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
             pendingPitTimeSec: null,
             wasWetSoFar: wasWetRef.current,
             hadRedFlagSoFar: hadRedFlagRef.current,
+            exemptTwoCompound: true,
             rng: rngRef.current,
           });
           finalCars = r.cars;
@@ -504,6 +504,7 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
         pendingPitTimeSec: curPit ? 2.5 + rngRef.current() * 0.8 : null,
         wasWetSoFar: wasWetRef.current,
         hadRedFlagSoFar: hadRedFlagRef.current,
+        exemptTwoCompound: true,
         rng: rngRef.current,
       });
       curCars = r.cars;
@@ -562,12 +563,11 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
   const leaderTime = cars.find((c) => !c.dnf)?.totalTimeSec ?? 0;
 
   const getDotPos = (car: RaceCarState, idx: number) => {
-    if (!pathRef.current || pathLen <= 0) return null;
+    if (!trackCache) return null;
     const gapFrac = Math.min(0.82, Math.max(0, (car.totalTimeSec - leaderTime) / 90));
     const base = ((lap * 0.17) - gapFrac - idx * 0.004) % 1;
     const norm = base < 0 ? base + 1 : base;
-    const pt = pathRef.current.getPointAtLength(norm * pathLen);
-    return { x: pt.x, y: pt.y };
+    return interpolateTrackPoint(trackCache, norm);
   };
 
   const handleShareDaily = async () => {
@@ -602,7 +602,7 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
                   {config.title}
                 </h1>
                 {config.isDailyPractice && (
-                  <span className="text-[11px] font-mono uppercase tracking-wider px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/30">
+                  <span className="text-xs font-mono px-2 py-0.5 rounded bg-white/[0.08] text-white border border-white/15">
                     Treino
                   </span>
                 )}
@@ -630,9 +630,9 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
       <div className="max-w-6xl mx-auto px-4 pt-4 space-y-4">
         {/* Scenario objective strip */}
         {config.scenario && (
-          <div className="apex-card px-4 py-3 flex flex-wrap items-center justify-between gap-2 border-l-4 border-l-[#E10600]">
+          <div className="py-3 border-t border-b border-white/[0.1] flex flex-wrap items-center justify-between gap-2">
             <div className="text-sm text-slate-200">{config.scenario.briefing}</div>
-            <div className="font-mono text-xs text-amber-300 bg-amber-500/10 border border-amber-400/25 px-3 py-1 rounded">
+            <div className="font-mono text-xs text-white bg-white/[0.08] px-3 py-1 rounded">
               {config.scenario.objectiveLabel}
             </div>
           </div>
@@ -643,9 +643,9 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
           <div className="apex-hero-card p-5 sm:p-6 border border-[#E10600]/40 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
-                <p className="font-mono text-xs uppercase tracking-widest text-slate-400">Bandeirada Final</p>
+                <p className="font-mono text-xs text-slate-400">Bandeirada Final</p>
                 <div className="flex items-center gap-3 mt-1 flex-wrap">
-                  <span className="font-display text-5xl sm:text-6xl font-extrabold text-white">
+                  <span className="font-display text-5xl sm:text-6xl font-medium text-white">
                     {finishedData.playerCar.dnf ? 'DNF' : `P${finishedData.playerCar.position}`}
                   </span>
                   {finishedData.medal && (
@@ -660,7 +660,7 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
                     </span>
                   )}
                   {config.mode === 'daily' && (
-                    <span className={`px-3 py-1.5 rounded-lg border text-xs font-mono ${finishedData.dailySaved ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40' : 'bg-amber-500/15 text-amber-300 border-amber-400/30'}`}>
+                    <span className={`px-3 py-1.5 rounded-lg border text-xs font-mono ${finishedData.dailySaved ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40' : 'bg-white/[0.08] text-white border-white/20'}`}>
                       {finishedData.dailySaved ? `Oficial salvo · Sequência: ${finishedData.dailyStreak}d` : 'Treino (não sobrescreve o oficial)'}
                     </span>
                   )}
@@ -678,7 +678,7 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
                   <button
                     type="button"
                     onClick={handleShareDaily}
-                    className="min-h-[46px] px-4 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 active:scale-[0.97] text-sky-200 border border-sky-400/40 text-sm font-semibold flex items-center gap-2 cursor-pointer"
+                    className="min-h-[46px] px-4 rounded-lg bg-white/[0.08] hover:bg-white/[0.08] active:scale-[0.97] text-slate-200 border border-white/20 text-sm font-semibold flex items-center gap-2 cursor-pointer"
                   >
                     <Share2 className="w-4 h-4" />
                     Compartilhar Card
@@ -702,7 +702,7 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
               </div>
             </div>
 
-            {shareMsg && <p className="text-xs font-mono text-sky-300">{shareMsg}</p>}
+            {shareMsg && <p className="text-xs font-mono text-slate-200">{shareMsg}</p>}
             {finishedData.newAch.length > 0 && (
               <div className="flex flex-wrap gap-2 pt-2 border-t border-white/10">
                 {finishedData.newAch.map((id) => {
@@ -710,7 +710,7 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
                   return (
                     <span
                       key={id}
-                      className="text-xs px-3 py-1 rounded bg-yellow-500/15 text-yellow-200 border border-yellow-400/35 flex items-center gap-1.5"
+                      className="text-xs px-3 py-1 rounded bg-white/[0.08] text-white border border-white/20 flex items-center gap-1.5"
                     >
                       <Trophy className="w-3.5 h-3.5" />
                       Conquista Experimental: {ach?.title ?? id}
@@ -737,7 +737,6 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
                   strokeLinejoin="round"
                 />
                 <path
-                  ref={pathRef}
                   d={config.circuit.svgPath}
                   fill="none"
                   stroke="rgba(255,255,255,0.35)"
@@ -767,16 +766,16 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
               {/* Player telemetry strip */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3 pt-3 border-t border-white/10">
                 <div className="bg-white/[0.03] rounded-lg px-3 py-2 border border-white/10">
-                  <div className="text-[11px] text-slate-400 font-mono">POSIÇÃO</div>
+                  <div className="text-xs text-slate-400 font-mono">POSIÇÃO</div>
                   <div className="font-display text-2xl font-bold text-white">
                     {playerCar.dnf ? 'DNF' : `P${playerCar.position}`}
                   </div>
                 </div>
                 <div className="bg-white/[0.03] rounded-lg px-3 py-2 border border-white/10">
-                  <div className="text-[11px] text-slate-400 font-mono">PNEU</div>
+                  <div className="text-xs text-slate-400 font-mono">PNEU</div>
                   <div className="flex items-center gap-2 font-mono text-sm font-bold text-white mt-0.5">
                     <span
-                      className="w-5 h-5 rounded-full flex items-center justify-center text-[11px] text-black font-extrabold"
+                      className="w-5 h-5 rounded-full flex items-center justify-center text-xs text-black font-extrabold"
                       style={{ backgroundColor: COMPOUND_META[playerCar.compound].color }}
                     >
                       {COMPOUND_META[playerCar.compound].short}
@@ -785,19 +784,19 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
                   </div>
                 </div>
                 <div className="bg-white/[0.03] rounded-lg px-3 py-2 border border-white/10">
-                  <div className="text-[11px] text-slate-400 font-mono">ERS</div>
-                  <div className="font-mono text-sm font-bold text-cyan-300 mt-0.5">
+                  <div className="text-xs text-slate-400 font-mono">ERS</div>
+                  <div className="font-mono text-sm font-bold text-slate-200 mt-0.5">
                     {Math.round(playerCar.ersPercent)}%
                   </div>
                   <div className="h-1.5 w-full bg-white/10 rounded overflow-hidden mt-1">
                     <div
-                      className="h-full bg-cyan-400 transition-all"
+                      className="h-full bg-[var(--team-accent)] transition-all"
                       style={{ width: `${Math.max(0, Math.min(100, playerCar.ersPercent))}%` }}
                     />
                   </div>
                 </div>
                 <div className="bg-white/[0.03] rounded-lg px-3 py-2 border border-white/10">
-                  <div className="text-[11px] text-slate-400 font-mono">PITS</div>
+                  <div className="text-xs text-slate-400 font-mono">PITS</div>
                   <div className="font-display text-2xl font-bold text-white">{playerCar.pitStops}</div>
                 </div>
               </div>
@@ -820,7 +819,7 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
                     onClick={() => setAutoRunning((v) => !v)}
                     className={`min-h-[48px] px-4 rounded-lg border font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.97] cursor-pointer ${
                       autoRunning
-                        ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+                        ? 'bg-white/[0.08] border-white/20 text-white'
                         : 'bg-white/10 border-white/15 text-white hover:bg-white/15'
                     }`}
                   >
@@ -847,7 +846,7 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
                 {/* Pace & ERS */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <div className="text-[11px] font-mono text-slate-400 mb-1.5 flex items-center gap-1">
+                    <div className="text-xs font-mono text-slate-400 mb-1.5 flex items-center gap-1">
                       <Gauge className="w-3.5 h-3.5" /> RITMO
                     </div>
                     <div className="grid grid-cols-3 gap-1.5">
@@ -868,7 +867,7 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] font-mono text-slate-400 mb-1.5 flex items-center gap-1">
+                    <div className="text-xs font-mono text-slate-400 mb-1.5 flex items-center gap-1">
                       <Zap className="w-3.5 h-3.5" /> ERS
                     </div>
                     <div className="grid grid-cols-3 gap-1.5">
@@ -879,7 +878,7 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
                           onClick={() => setErsMode(m)}
                           className={`min-h-[44px] rounded-lg text-xs font-bold border active:scale-[0.97] cursor-pointer ${
                             ersMode === m
-                              ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                              ? 'bg-white/[0.08] border-white/20 text-slate-200'
                               : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
                           }`}
                         >
@@ -917,12 +916,12 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
                           className="min-h-[44px] rounded-lg bg-white/5 hover:bg-white/15 active:scale-[0.97] border border-white/15 flex flex-col items-center justify-center gap-0.5 cursor-pointer"
                         >
                           <span
-                            className="w-4 h-4 rounded-full text-[10px] font-extrabold text-black flex items-center justify-center"
+                            className="w-4 h-4 rounded-full text-xs font-extrabold text-black flex items-center justify-center"
                             style={{ backgroundColor: COMPOUND_META[cmp].color }}
                           >
                             {COMPOUND_META[cmp].short}
                           </span>
-                          <span className="text-[10px] text-slate-300">{COMPOUND_META[cmp].label}</span>
+                          <span className="text-xs text-slate-300">{COMPOUND_META[cmp].label}</span>
                         </button>
                       ))}
                     </div>
@@ -933,7 +932,7 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
 
             {/* Event ticker */}
             <div className="apex-card p-3">
-              <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-2">
+              <div className="text-xs font-mono uppercase tracking-wider text-slate-400 mb-2">
                 Eventos da Corrida
               </div>
               <div className="space-y-1.5 max-h-[150px] overflow-y-auto pr-1 text-xs text-slate-300 font-mono">
@@ -969,7 +968,7 @@ const StandaloneRaceRunner: React.FC<StandaloneRunnerProps> = ({ config, onExit,
                   </div>
                   <div className="flex items-center gap-2 font-mono shrink-0">
                     <span
-                      className="w-4 h-4 rounded-full text-[9px] font-extrabold text-black flex items-center justify-center"
+                      className="w-4 h-4 rounded-full text-xs font-extrabold text-black flex items-center justify-center"
                       style={{ backgroundColor: COMPOUND_META[c.compound].color }}
                       title={COMPOUND_META[c.compound].label}
                     >
@@ -1146,10 +1145,10 @@ export const ExperimentalModesHub: React.FC<ExperimentalModesHubProps> = ({ init
           </div>
 
           <div className="flex items-center gap-2 font-mono text-xs">
-            <span className="px-2.5 py-1.5 rounded bg-yellow-500/15 border border-yellow-400/30 text-yellow-300">
+            <span className="px-2.5 py-1.5 rounded bg-white/[0.08] border border-white/20 text-white">
               {totalMedals}/{HISTORICAL_SCENARIOS.length} medalhas · {goldCount} ouro
             </span>
-            <span className="px-2.5 py-1.5 rounded bg-orange-500/15 border border-orange-400/30 text-orange-300 flex items-center gap-1">
+            <span className="px-2.5 py-1.5 rounded bg-white/[0.08] border border-white/20 text-white flex items-center gap-1">
               <Flame className="w-3.5 h-3.5" /> {dailyProg.streak}d
             </span>
           </div>
@@ -1195,7 +1194,7 @@ export const ExperimentalModesHub: React.FC<ExperimentalModesHubProps> = ({ init
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
+                        <span className="text-xs font-mono uppercase tracking-wider text-slate-400">
                           {sc.tier} · {sc.difficulty}
                         </span>
                         <h3 className="font-display text-2xl font-bold text-white leading-tight">{sc.title}</h3>
@@ -1208,7 +1207,7 @@ export const ExperimentalModesHub: React.FC<ExperimentalModesHubProps> = ({ init
                       )}
                     </div>
 
-                    <div className="flex flex-wrap gap-1.5 text-[11px] font-mono">
+                    <div className="flex flex-wrap gap-1.5 text-xs font-mono">
                       <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-slate-200">
                         {circuit?.flag} {circuit?.gpName ?? sc.circuitId}
                       </span>
@@ -1221,7 +1220,7 @@ export const ExperimentalModesHub: React.FC<ExperimentalModesHubProps> = ({ init
                     </div>
 
                     <p className="text-xs text-slate-300 leading-relaxed">{sc.briefing}</p>
-                    <p className="text-[11px] font-mono text-amber-300/90">
+                    <p className="text-xs font-mono text-white">
                       {sc.objectiveLabel}
                       {scTeam ? ` · ${scTeam.shortName}` : ''}
                     </p>
@@ -1263,7 +1262,7 @@ export const ExperimentalModesHub: React.FC<ExperimentalModesHubProps> = ({ init
                 <span
                   className={`text-xs font-mono px-3 py-1.5 rounded border ${
                     todayEntry
-                      ? 'bg-amber-500/15 text-amber-300 border-amber-400/35'
+                      ? 'bg-white/[0.08] text-white border-white/20'
                       : 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35'
                   }`}
                 >
@@ -1273,20 +1272,20 @@ export const ExperimentalModesHub: React.FC<ExperimentalModesHubProps> = ({ init
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="bg-white/[0.04] rounded-lg p-3 border border-white/10">
-                  <div className="text-[11px] font-mono text-slate-400">EQUIPE</div>
+                  <div className="text-xs font-mono text-slate-400">EQUIPE</div>
                   <div className="font-semibold text-sm text-white mt-0.5">{dailyTeam.shortName}</div>
                 </div>
                 <div className="bg-white/[0.04] rounded-lg p-3 border border-white/10">
-                  <div className="text-[11px] font-mono text-slate-400">LARGADA</div>
+                  <div className="text-xs font-mono text-slate-400">LARGADA</div>
                   <div className="font-display text-2xl font-bold text-white">P{dailyConfig.startPos}</div>
                 </div>
                 <div className="bg-white/[0.04] rounded-lg p-3 border border-white/10">
-                  <div className="text-[11px] font-mono text-slate-400">VOLTAS</div>
+                  <div className="text-xs font-mono text-slate-400">VOLTAS</div>
                   <div className="font-display text-2xl font-bold text-white">{dailyConfig.totalLaps}</div>
                 </div>
                 <div className="bg-white/[0.04] rounded-lg p-3 border border-white/10">
-                  <div className="text-[11px] font-mono text-slate-400">CLIMA</div>
-                  <div className="font-semibold text-sm text-sky-300 mt-0.5 flex items-center gap-1">
+                  <div className="text-xs font-mono text-slate-400">CLIMA</div>
+                  <div className="font-semibold text-sm text-slate-200 mt-0.5 flex items-center gap-1">
                     {dailyConfig.initialWeather !== 'SECO' && <CloudRain className="w-3.5 h-3.5" />}
                     {WEATHER_LABELS[dailyConfig.initialWeather]}
                   </div>
@@ -1315,21 +1314,21 @@ export const ExperimentalModesHub: React.FC<ExperimentalModesHubProps> = ({ init
                             : 'Erro ao gerar card.'
                       );
                     }}
-                    className="min-h-[48px] px-5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 active:scale-[0.97] border border-sky-400/40 text-sky-200 font-semibold text-sm flex items-center gap-2 cursor-pointer"
+                    className="min-h-[48px] px-5 rounded-lg bg-white/[0.08] hover:bg-white/[0.08] active:scale-[0.97] border border-white/20 text-slate-200 font-semibold text-sm flex items-center gap-2 cursor-pointer"
                   >
                     <Share2 className="w-4 h-4" />
                     Compartilhar Resultado
                   </button>
                 )}
               </div>
-              {dailyShareStatus && <p className="text-xs font-mono text-sky-300">{dailyShareStatus}</p>}
+              {dailyShareStatus && <p className="text-xs font-mono text-slate-200">{dailyShareStatus}</p>}
             </div>
 
             {/* Streak & 30-day history */}
             <div className="lg:col-span-5 apex-card p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="font-display text-2xl font-bold text-white">Histórico (30 dias)</h3>
-                <span className="font-mono text-xs px-2.5 py-1 rounded bg-orange-500/15 text-orange-300 border border-orange-400/30 flex items-center gap-1">
+                <span className="font-mono text-xs px-2.5 py-1 rounded bg-white/[0.08] text-white border border-white/20 flex items-center gap-1">
                   <Flame className="w-3.5 h-3.5" /> Sequência: {dailyProg.streak}d
                 </span>
               </div>
@@ -1353,7 +1352,7 @@ export const ExperimentalModesHub: React.FC<ExperimentalModesHubProps> = ({ init
                       </div>
                       <span
                         className={`font-display text-xl font-bold shrink-0 ${
-                          h.dnf ? 'text-red-400' : h.finishPos === 1 ? 'text-yellow-300' : 'text-white'
+                          h.dnf ? 'text-red-400' : h.finishPos === 1 ? 'text-white' : 'text-white'
                         }`}
                       >
                         {h.dnf ? 'DNF' : `P${h.finishPos}`}
@@ -1507,19 +1506,19 @@ export const ExperimentalModesHub: React.FC<ExperimentalModesHubProps> = ({ init
                 <h3 className="font-display text-2xl font-bold text-white">Estatísticas Livres</h3>
                 <div className="grid grid-cols-2 gap-3">
                   <div className="bg-white/[0.03] rounded-lg p-3 border border-white/10">
-                    <div className="text-[11px] font-mono text-slate-400">CORRIDAS</div>
+                    <div className="text-xs font-mono text-slate-400">CORRIDAS</div>
                     <div className="font-display text-3xl font-bold text-white">{sandboxStats.racesCompleted}</div>
                   </div>
                   <div className="bg-white/[0.03] rounded-lg p-3 border border-white/10">
-                    <div className="text-[11px] font-mono text-slate-400">VITÓRIAS</div>
-                    <div className="font-display text-3xl font-bold text-yellow-300">{sandboxStats.wins}</div>
+                    <div className="text-xs font-mono text-slate-400">VITÓRIAS</div>
+                    <div className="font-display text-3xl font-bold text-white">{sandboxStats.wins}</div>
                   </div>
                 </div>
               </div>
 
               <div className="apex-card p-5 space-y-3">
                 <h3 className="font-display text-2xl font-bold text-white flex items-center gap-2">
-                  <Award className="w-5 h-5 text-yellow-400" />
+                  <Award className="w-5 h-5 text-white" />
                   Conquistas Experimentais
                 </h3>
                 <div className="space-y-2">
@@ -1530,15 +1529,15 @@ export const ExperimentalModesHub: React.FC<ExperimentalModesHubProps> = ({ init
                         key={ach.id}
                         className={`p-3 rounded-lg border text-xs ${
                           done
-                            ? 'bg-yellow-500/10 border-yellow-400/35 text-yellow-100'
+                            ? 'bg-white/[0.08] border-white/20 text-white'
                             : 'bg-white/[0.02] border-white/10 text-slate-400'
                         }`}
                       >
                         <div className="font-semibold flex items-center justify-between gap-2">
                           <span>{ach.title}</span>
-                          {done && <span className="font-mono text-[10px] text-yellow-300">OK</span>}
+                          {done && <span className="font-mono text-xs text-white">OK</span>}
                         </div>
-                        <p className="mt-0.5 text-[11px] opacity-90">{ach.description}</p>
+                        <p className="mt-0.5 text-xs opacity-90">{ach.description}</p>
                       </div>
                     );
                   })}

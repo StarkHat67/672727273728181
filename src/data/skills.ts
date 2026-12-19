@@ -112,30 +112,29 @@ export const PERSONALITIES: Record<
   Carismatico: {
     title: 'Carismático',
     subtitle: 'Querido pelo público, imã de patrocinadores e mestre nos microfones.',
-    bonusDesc: '+2 Qualificação · +2 Defesa · +15 Fama · Traço: "Ídolo da Arquibancada"',
+    bonusDesc: '+2 Qualificação · +2 Defesa · +15 Popularidade · Traço: "Ídolo da Arquibancada"',
     startingSkills: { qualificacao: 4, defesa: 3, ultrapassagem: 3 },
-    startingStats: { fama: 35, moral: 76, relacaoEquipe: 70, fas: 15000 },
+    startingStats: { fama: 35, popularidade: 45, moral: 76, relacaoEquipe: 70 },
     startingTrait: 'Ídolo da Arquibancada',
   },
 };
 
 export const STAT_TOOLTIPS: Record<keyof DriverStats, string> = {
   reputacao: 'Como chefes de equipe e o paddock avaliam seu valor esportivo. Abre portas em equipes de ponta.',
-  fama: 'Visibilidade global na mídia. Aumenta valores de patrocínio e convites para eventos.',
-  popularidade: 'Apoio direto do público e engajamento nas redes. Declarações polêmicas aumentam popularidade e futuras propostas de patrocínio.',
+  fama: 'Unificado no medidor de Popularidade.',
+  popularidade: 'Seu apelo com público, mídia e torcida em um único medidor. Atrai melhores patrocinadores e movimenta as redes.',
   moral: 'Seu estado mental atual. Moral alta protege contra erros sob pressão.',
-  confiancaEngenheiro: 'Sintonia com seu engenheiro de corrida. Desbloqueia acertos mais agressivos e pit calls precisos.',
+  confiancaEngenheiro: 'Sintonia com seu engenheiro: quanto maior, mais preciso o feedback de setup e os alertas de rádio na corrida.',
   relacaoEquipe: 'Apoio da garagem e da diretoria. Abaixo de 30 atrasa pit stops (+0,3s); acima de 80 acelera (-0,2s).',
   formaFisica: 'Condicionamento para suportar forças G elevadas e corridas longas no calor.',
   foco: 'Concentração fora das pistas. Foco baixo aumenta chance de erro na classificação e largada.',
-  fas: 'Base de torcedores acompanhando sua trajetória pelo mundo.',
 };
 
 export const TRAIT_DESCRIPTIONS: Record<string, string> = {
   'Piloto Sem Medo': '+8% de êxito em ultrapassagens arriscadas, mas gera atrito mais fácil com rivais.',
   'Mente Fria': 'Reduz pela metade a penalidade de moral após abandonos ou erros.',
   'Cérebro de Box': 'Recebe previsão climática mais precisa e bônus de undercut nos pit stops.',
-  'Ídolo da Arquibancada': '+25% de ganho de fãs e propostas de patrocínio mais valiosas.',
+  'Ídolo da Arquibancada': '+25% de ganho de popularidade e propostas de patrocínio mais valiosas.',
   'Rei da Chuva': 'Ganha +0.45s por volta de vantagem em condições de garoa ou chuva forte.',
   'Especialista em Largadas': 'Quase elimina largadas ruins e ganha em média +2 posições na volta 1.',
   'Mestre dos Pneus': 'Reduz em 15% a degradação térmica de compostos macios e médios.',

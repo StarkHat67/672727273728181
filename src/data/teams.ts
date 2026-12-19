@@ -64,7 +64,7 @@ export const TIER_CONFIG: Record<
     gridSize: 20,
     racesPerSeason: 18,
     salaryScale: 'US$ 1.5M – 55M',
-    minAge: 18,
+    minAge: 19,
     pointsSystem: [25, 18, 15, 12, 10, 8, 6, 4, 2, 1],
     fastestLapPoint: false,
   },
@@ -786,7 +786,16 @@ function buildJuniorDrivers(): AIDriver[] {
         const fl = FLAGS[(idx * 5 + tIdx) % FLAGS.length];
         const driverId = team.drivers[slot];
         const minRating = tier === 'KART' ? 33 : 38;
-        const rating = Math.min(88, Math.max(minRating, baseRating + (teams.length - tIdx) * 1.4 - slot * 2.5));
+        const rating = Math.round(Math.min(88, Math.max(minRating, baseRating + (teams.length - tIdx) * 1.4 - slot * 2.5)));
+        const tierExp = tier === 'KART' ? 22 : tier === 'F4' ? 32 : tier === 'F3' ? 44 : 56;
+        const styleMod = idx % 5;
+        const aggression = Math.max(38, Math.min(92, rating + (styleMod === 0 ? 11 : styleMod === 1 ? 4 : styleMod === 2 ? -6 : styleMod === 3 ? 2 : -3) + (slot === 0 ? 2 : -1)));
+        const consistency = Math.max(35, Math.min(92, rating - 1 + (styleMod === 2 ? 7 : styleMod === 0 ? -5 : styleMod === 4 ? 5 : (idx % 4))));
+        const tyreManagement = Math.max(35, Math.min(92, rating + (styleMod === 2 ? 8 : styleMod === 0 ? -5 : styleMod === 1 ? -3 : 2)));
+        const qualifyingPace = Math.max(38, Math.min(94, rating + (styleMod === 1 ? 8 : styleMod === 0 ? 4 : -1)));
+        const wetSkill = Math.max(35, Math.min(95, rating - 2 + (styleMod === 3 ? 11 : (idx % 7))));
+        const pressureComposure = Math.max(35, Math.min(90, rating + (styleMod === 4 ? 9 : styleMod === 0 ? -6 : styleMod === 2 ? 4 : 0)));
+        const experience = Math.max(20, Math.min(80, tierExp + slot * 4 + (idx % 7)));
         list.push({
           id: driverId,
           name: `${fn} ${ln}`,
@@ -797,10 +806,15 @@ function buildJuniorDrivers(): AIDriver[] {
           age: baseAge + (slot % 2),
           teamId: team.id,
           tier,
-          rating: Math.round(rating),
+          rating,
           racecraft: Math.round(rating - 2 + (idx % 5)),
-          wetSkill: Math.round(rating - 3 + (idx % 7)),
-          consistency: Math.round(rating - 1 + (idx % 4)),
+          wetSkill,
+          consistency,
+          aggression,
+          experience,
+          tyreManagement,
+          qualifyingPace,
+          pressureComposure,
           salary: tier === 'KART' ? 5 : tier === 'F4' ? 35 : tier === 'F3' ? 180 : 520,
           contractYears: 1 + (idx % 2),
           potential: Math.min(96, Math.round(rating + 12 + (idx % 6))),
@@ -819,36 +833,36 @@ function buildJuniorDrivers(): AIDriver[] {
 }
 
 export const INITIAL_DRIVERS: AIDriver[] = [
-  // ==================== F1 Real Grid ====================
-  { id: 'drv_verstappen', name: 'Max Verstappen', surname: 'Verstappen', number: 1, nationality: 'Países Baixos', flag: '\u{1F1F3}\u{1F1F1}', age: 27, teamId: 'f1_redbull', tier: 'F1', rating: 96, racecraft: 96, wetSkill: 98, consistency: 95, salary: 55000, contractYears: 3, potential: 97 },
-  { id: 'drv_lawson', name: 'Liam Lawson', surname: 'Lawson', number: 30, nationality: 'Nova Zelândia', flag: '🇳🇿', age: 23, teamId: 'f1_redbull', tier: 'F1', rating: 81, racecraft: 82, wetSkill: 80, consistency: 79, salary: 2500, contractYears: 2, potential: 88 },
+  // ==================== F1 Real Grid (Individual AI Profiles) ====================
+  { id: 'drv_verstappen', name: 'Max Verstappen', surname: 'Verstappen', number: 1, nationality: 'Países Baixos', flag: '\u{1F1F3}\u{1F1F1}', age: 27, teamId: 'f1_redbull', tier: 'F1', rating: 96, racecraft: 96, wetSkill: 98, consistency: 95, aggression: 94, experience: 85, tyreManagement: 91, qualifyingPace: 96, pressureComposure: 95, archetype: 'Especialista em Chuva', salary: 55000, contractYears: 3, potential: 97 },
+  { id: 'drv_lawson', name: 'Liam Lawson', surname: 'Lawson', number: 30, nationality: 'Nova Zelândia', flag: '🇳🇿', age: 23, teamId: 'f1_redbull', tier: 'F1', rating: 81, racecraft: 82, wetSkill: 80, consistency: 79, aggression: 86, experience: 46, tyreManagement: 77, qualifyingPace: 81, pressureComposure: 76, archetype: 'Jovem Explosivo', salary: 2500, contractYears: 2, potential: 88 },
 
-  { id: 'drv_leclerc', name: 'Charles Leclerc', surname: 'Leclerc', number: 16, nationality: 'Mônaco', flag: '🇲🇨', age: 27, teamId: 'f1_ferrari', tier: 'F1', rating: 94, racecraft: 92, wetSkill: 89, consistency: 91, salary: 34000, contractYears: 4, potential: 96 },
-  { id: 'drv_hamilton', name: 'Lewis Hamilton', surname: 'Hamilton', number: 44, nationality: 'Reino Unido', flag: '🇬🇧', age: 40, teamId: 'f1_ferrari', tier: 'F1', rating: 93, racecraft: 95, wetSkill: 96, consistency: 93, salary: 50000, contractYears: 2, potential: 93 },
+  { id: 'drv_leclerc', name: 'Charles Leclerc', surname: 'Leclerc', number: 16, nationality: 'Mônaco', flag: '🇲🇨', age: 27, teamId: 'f1_ferrari', tier: 'F1', rating: 94, racecraft: 92, wetSkill: 89, consistency: 91, aggression: 87, experience: 79, tyreManagement: 85, qualifyingPace: 97, pressureComposure: 86, archetype: 'Classificador', salary: 34000, contractYears: 4, potential: 96 },
+  { id: 'drv_hamilton', name: 'Lewis Hamilton', surname: 'Hamilton', number: 44, nationality: 'Reino Unido', flag: '🇬🇧', age: 40, teamId: 'f1_ferrari', tier: 'F1', rating: 93, racecraft: 95, wetSkill: 96, consistency: 93, aggression: 82, experience: 98, tyreManagement: 95, qualifyingPace: 93, pressureComposure: 96, archetype: 'Veterano Frio', salary: 50000, contractYears: 2, potential: 93 },
 
-  { id: 'drv_norris', name: 'Lando Norris', surname: 'Norris', number: 4, nationality: 'Reino Unido', flag: '🇬🇧', age: 25, teamId: 'f1_mclaren', tier: 'F1', rating: 93, racecraft: 91, wetSkill: 91, consistency: 91, salary: 25000, contractYears: 3, potential: 96 },
-  { id: 'drv_piastri', name: 'Oscar Piastri', surname: 'Piastri', number: 81, nationality: 'Austrália', flag: '🇦🇺', age: 24, teamId: 'f1_mclaren', tier: 'F1', rating: 90, racecraft: 90, wetSkill: 87, consistency: 91, salary: 12000, contractYears: 3, potential: 95 },
+  { id: 'drv_norris', name: 'Lando Norris', surname: 'Norris', number: 4, nationality: 'Reino Unido', flag: '🇬🇧', age: 25, teamId: 'f1_mclaren', tier: 'F1', rating: 93, racecraft: 91, wetSkill: 91, consistency: 91, aggression: 80, experience: 73, tyreManagement: 92, qualifyingPace: 94, pressureComposure: 82, archetype: 'Classificador', salary: 25000, contractYears: 3, potential: 96 },
+  { id: 'drv_piastri', name: 'Oscar Piastri', surname: 'Piastri', number: 81, nationality: 'Austrália', flag: '🇦🇺', age: 24, teamId: 'f1_mclaren', tier: 'F1', rating: 90, racecraft: 90, wetSkill: 87, consistency: 91, aggression: 81, experience: 59, tyreManagement: 88, qualifyingPace: 90, pressureComposure: 94, archetype: 'Cirúrgico', salary: 12000, contractYears: 3, potential: 95 },
 
-  { id: 'drv_russell', name: 'George Russell', surname: 'Russell', number: 63, nationality: 'Reino Unido', flag: '🇬🇧', age: 27, teamId: 'f1_mercedes', tier: 'F1', rating: 90, racecraft: 89, wetSkill: 88, consistency: 90, salary: 18000, contractYears: 2, potential: 93 },
-  { id: 'drv_antonelli', name: 'Kimi Antonelli', surname: 'Antonelli', number: 12, nationality: 'Itália', flag: '🇮🇹', age: 18, teamId: 'f1_mercedes', tier: 'F1', rating: 82, racecraft: 82, wetSkill: 84, consistency: 78, salary: 2200, contractYears: 3, potential: 94 },
+  { id: 'drv_russell', name: 'George Russell', surname: 'Russell', number: 63, nationality: 'Reino Unido', flag: '🇬🇧', age: 27, teamId: 'f1_mercedes', tier: 'F1', rating: 90, racecraft: 89, wetSkill: 88, consistency: 90, aggression: 82, experience: 75, tyreManagement: 85, qualifyingPace: 93, pressureComposure: 84, archetype: 'Classificador', salary: 18000, contractYears: 2, potential: 93 },
+  { id: 'drv_antonelli', name: 'Kimi Antonelli', surname: 'Antonelli', number: 12, nationality: 'Itália', flag: '🇮🇹', age: 18, teamId: 'f1_mercedes', tier: 'F1', rating: 82, racecraft: 82, wetSkill: 84, consistency: 78, aggression: 89, experience: 38, tyreManagement: 75, qualifyingPace: 87, pressureComposure: 72, archetype: 'Jovem Explosivo', salary: 2200, contractYears: 3, potential: 94 },
 
-  { id: 'drv_alonso', name: 'Fernando Alonso', surname: 'Alonso', number: 14, nationality: 'Espanha', flag: '🇪🇸', age: 43, teamId: 'f1_aston', tier: 'F1', rating: 89, racecraft: 95, wetSkill: 93, consistency: 92, salary: 20000, contractYears: 2, potential: 89 },
-  { id: 'drv_stroll', name: 'Lance Stroll', surname: 'Stroll', number: 18, nationality: 'Canadá', flag: '🇨🇦', age: 26, teamId: 'f1_aston', tier: 'F1', rating: 78, racecraft: 79, wetSkill: 83, consistency: 75, salary: 8000, contractYears: 3, potential: 81 },
+  { id: 'drv_alonso', name: 'Fernando Alonso', surname: 'Alonso', number: 14, nationality: 'Espanha', flag: '🇪🇸', age: 43, teamId: 'f1_aston', tier: 'F1', rating: 89, racecraft: 95, wetSkill: 93, consistency: 92, aggression: 86, experience: 99, tyreManagement: 94, qualifyingPace: 87, pressureComposure: 96, archetype: 'Veterano Frio', salary: 20000, contractYears: 2, potential: 89 },
+  { id: 'drv_stroll', name: 'Lance Stroll', surname: 'Stroll', number: 18, nationality: 'Canadá', flag: '🇨🇦', age: 26, teamId: 'f1_aston', tier: 'F1', rating: 78, racecraft: 79, wetSkill: 84, consistency: 75, aggression: 79, experience: 77, tyreManagement: 74, qualifyingPace: 75, pressureComposure: 70, archetype: 'Especialista em Chuva', salary: 8000, contractYears: 3, potential: 81 },
 
-  { id: 'drv_gasly', name: 'Pierre Gasly', surname: 'Gasly', number: 10, nationality: 'França', flag: '🇫🇷', age: 29, teamId: 'f1_alpine', tier: 'F1', rating: 85, racecraft: 85, wetSkill: 86, consistency: 85, salary: 10000, contractYears: 2, potential: 87 },
-  { id: 'drv_doohan', name: 'Jack Doohan', surname: 'Doohan', number: 7, nationality: 'Austrália', flag: '🇦🇺', age: 22, teamId: 'f1_alpine', tier: 'F1', rating: 77, racecraft: 77, wetSkill: 76, consistency: 75, salary: 1500, contractYears: 1, potential: 85 },
+  { id: 'drv_gasly', name: 'Pierre Gasly', surname: 'Gasly', number: 10, nationality: 'França', flag: '🇫🇷', age: 29, teamId: 'f1_alpine', tier: 'F1', rating: 85, racecraft: 85, wetSkill: 86, consistency: 85, aggression: 81, experience: 78, tyreManagement: 84, qualifyingPace: 87, pressureComposure: 82, archetype: 'Calculista', salary: 10000, contractYears: 2, potential: 87 },
+  { id: 'drv_doohan', name: 'Jack Doohan', surname: 'Doohan', number: 7, nationality: 'Austrália', flag: '🇦🇺', age: 22, teamId: 'f1_alpine', tier: 'F1', rating: 77, racecraft: 77, wetSkill: 76, consistency: 75, aggression: 82, experience: 39, tyreManagement: 73, qualifyingPace: 79, pressureComposure: 71, archetype: 'Jovem Explosivo', salary: 1500, contractYears: 1, potential: 85 },
 
-  { id: 'drv_sainz', name: 'Carlos Sainz', surname: 'Sainz', number: 55, nationality: 'Espanha', flag: '🇪🇸', age: 30, teamId: 'f1_williams', tier: 'F1', rating: 89, racecraft: 90, wetSkill: 87, consistency: 91, salary: 16000, contractYears: 3, potential: 90 },
-  { id: 'drv_albon', name: 'Alexander Albon', surname: 'Albon', number: 23, nationality: 'Tailândia', flag: '🇹🇭', age: 29, teamId: 'f1_williams', tier: 'F1', rating: 85, racecraft: 86, wetSkill: 84, consistency: 85, salary: 9000, contractYears: 2, potential: 87 },
+  { id: 'drv_sainz', name: 'Carlos Sainz', surname: 'Sainz', number: 55, nationality: 'Espanha', flag: '🇪🇸', age: 30, teamId: 'f1_williams', tier: 'F1', rating: 89, racecraft: 90, wetSkill: 87, consistency: 91, aggression: 79, experience: 83, tyreManagement: 90, qualifyingPace: 89, pressureComposure: 89, archetype: 'Calculista', salary: 16000, contractYears: 3, potential: 90 },
+  { id: 'drv_albon', name: 'Alexander Albon', surname: 'Albon', number: 23, nationality: 'Tailândia', flag: '🇹🇭', age: 29, teamId: 'f1_williams', tier: 'F1', rating: 85, racecraft: 86, wetSkill: 84, consistency: 85, aggression: 78, experience: 74, tyreManagement: 89, qualifyingPace: 86, pressureComposure: 85, archetype: 'Mestre dos Pneus', salary: 9000, contractYears: 2, potential: 87 },
 
-  { id: 'drv_tsunoda', name: 'Yuki Tsunoda', surname: 'Tsunoda', number: 22, nationality: 'Japão', flag: '🇯🇵', age: 25, teamId: 'f1_vcarb', tier: 'F1', rating: 83, racecraft: 83, wetSkill: 82, consistency: 81, salary: 4000, contractYears: 1, potential: 87 },
-  { id: 'drv_hadjar', name: 'Isack Hadjar', surname: 'Hadjar', number: 6, nationality: 'França', flag: '🇫🇷', age: 20, teamId: 'f1_vcarb', tier: 'F1', rating: 79, racecraft: 80, wetSkill: 79, consistency: 76, salary: 1200, contractYears: 2, potential: 88 },
+  { id: 'drv_tsunoda', name: 'Yuki Tsunoda', surname: 'Tsunoda', number: 22, nationality: 'Japão', flag: '🇯🇵', age: 25, teamId: 'f1_vcarb', tier: 'F1', rating: 83, racecraft: 83, wetSkill: 82, consistency: 81, aggression: 91, experience: 64, tyreManagement: 78, qualifyingPace: 85, pressureComposure: 68, archetype: 'Agressivo', salary: 4000, contractYears: 1, potential: 87 },
+  { id: 'drv_hadjar', name: 'Isack Hadjar', surname: 'Hadjar', number: 6, nationality: 'França', flag: '🇫🇷', age: 20, teamId: 'f1_vcarb', tier: 'F1', rating: 79, racecraft: 80, wetSkill: 79, consistency: 76, aggression: 89, experience: 36, tyreManagement: 74, qualifyingPace: 81, pressureComposure: 69, archetype: 'Jovem Explosivo', salary: 1200, contractYears: 2, potential: 88 },
 
-  { id: 'drv_ocon', name: 'Esteban Ocon', surname: 'Ocon', number: 31, nationality: 'França', flag: '🇫🇷', age: 28, teamId: 'f1_haas', tier: 'F1', rating: 83, racecraft: 84, wetSkill: 85, consistency: 83, salary: 7500, contractYears: 2, potential: 85 },
-  { id: 'drv_bearman', name: 'Oliver Bearman', surname: 'Bearman', number: 87, nationality: 'Reino Unido', flag: '🇬🇧', age: 20, teamId: 'f1_haas', tier: 'F1', rating: 80, racecraft: 81, wetSkill: 80, consistency: 78, salary: 1600, contractYears: 2, potential: 90 },
+  { id: 'drv_ocon', name: 'Esteban Ocon', surname: 'Ocon', number: 31, nationality: 'França', flag: '🇫🇷', age: 28, teamId: 'f1_haas', tier: 'F1', rating: 83, racecraft: 84, wetSkill: 85, consistency: 83, aggression: 88, experience: 77, tyreManagement: 82, qualifyingPace: 82, pressureComposure: 81, archetype: 'Agressivo', salary: 7500, contractYears: 2, potential: 85 },
+  { id: 'drv_bearman', name: 'Oliver Bearman', surname: 'Bearman', number: 87, nationality: 'Reino Unido', flag: '🇬🇧', age: 20, teamId: 'f1_haas', tier: 'F1', rating: 80, racecraft: 81, wetSkill: 80, consistency: 78, aggression: 84, experience: 40, tyreManagement: 79, qualifyingPace: 83, pressureComposure: 79, archetype: 'Classificador', salary: 1600, contractYears: 2, potential: 90 },
 
-  { id: 'drv_hulkenberg', name: 'Nico Hülkenberg', surname: 'Hülkenberg', number: 27, nationality: 'Alemanha', flag: '🇩🇪', age: 37, teamId: 'f1_sauber', tier: 'F1', rating: 84, racecraft: 83, wetSkill: 85, consistency: 86, salary: 6500, contractYears: 2, potential: 84 },
-  { id: 'drv_bortoleto', name: 'Gabriel Bortoleto', surname: 'Bortoleto', number: 5, nationality: 'Brasil', flag: '🇧🇷', age: 20, teamId: 'f1_sauber', tier: 'F1', rating: 81, racecraft: 82, wetSkill: 81, consistency: 82, salary: 1800, contractYears: 3, potential: 92 },
+  { id: 'drv_hulkenberg', name: 'Nico Hülkenberg', surname: 'Hülkenberg', number: 27, nationality: 'Alemanha', flag: '🇩🇪', age: 37, teamId: 'f1_sauber', tier: 'F1', rating: 84, racecraft: 83, wetSkill: 85, consistency: 86, aggression: 76, experience: 92, tyreManagement: 85, qualifyingPace: 88, pressureComposure: 84, archetype: 'Veterano Frio', salary: 6500, contractYears: 2, potential: 84 },
+  { id: 'drv_bortoleto', name: 'Gabriel Bortoleto', surname: 'Bortoleto', number: 5, nationality: 'Brasil', flag: '🇧🇷', age: 20, teamId: 'f1_sauber', tier: 'F1', rating: 81, racecraft: 82, wetSkill: 81, consistency: 82, aggression: 79, experience: 40, tyreManagement: 85, qualifyingPace: 82, pressureComposure: 86, archetype: 'Cirúrgico', salary: 1800, contractYears: 3, potential: 92 },
 
   ...buildJuniorDrivers(),
 ];

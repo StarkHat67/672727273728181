@@ -3,6 +3,8 @@ import { NARRATIVE_EVENTS } from '../data/events';
 import { fillRumorTemplate, REGULATION_PRESETS, RUMOR_TEMPLATES } from '../data/livingWorld';
 import { PERSONALITIES } from '../data/skills';
 import { INITIAL_DRIVERS, INITIAL_TEAMS, TIER_CONFIG } from '../data/teams';
+import { isTierHigher } from './tierFeatures';
+import { buildRookieAIProfile, computeDriverArchetype, getDriverAIProfile } from './driverAI';
 import {
   AIDriver,
   CarUpgrades,
@@ -40,12 +42,26 @@ export const TIER_SKILL_CAP: Record<Tier, number> = {
   F1: 10,
 };
 
+export const XP_BANK_CAP = 250;
+export const EXTRA_TRAINING_XP = 25;
+export const EXTRA_TRAINING_FITNESS_COST = 10;
+
+export const SKILL_UPGRADE_COSTS = [50, 75, 110, 155, 210, 280, 365, 470, 600] as const;
+
 export const TIER_XP_MULTIPLIER: Record<Tier, number> = {
-  KART: 0.56,
-  F4: 0.68,
-  F3: 0.82,
-  F2: 0.92,
-  F1: 1.0,
+  KART: 1.0,
+  F4: 1.12,
+  F3: 1.25,
+  F2: 1.38,
+  F1: 1.5,
+};
+
+export const TIER_RP_BASE: Record<Tier, number> = {
+  KART: 15,
+  F4: 18,
+  F3: 20,
+  F2: 23,
+  F1: 25,
 };
 
 export const TIER_RD_BASE: Record<Tier, number> = {
@@ -60,8 +76,47 @@ export function getTierSkillCap(tier: Tier): number {
   return TIER_SKILL_CAP[tier];
 }
 
-export function getSkillUpgradeCost(currentLevel: number): number {
-  return currentLevel * 35 + currentLevel * currentLevel * 6;
+export function getSkillUpgradeCost(
+  currentLevel: number,
+  allSkills?: Record<SkillKey, number>
+): number {
+  const idx = Math.max(0, Math.min(SKILL_UPGRADE_COSTS.length - 1, currentLevel - 1));
+  const base = SKILL_UPGRADE_COSTS[idx];
+  // Real F1 specialization: first 3 elite skills (9-10) use base cost; additional 9-10 cost +80%
+  if (currentLevel >= 8 && allSkills) {
+    const eliteCount = Object.values(allSkills).filter((v) => v >= 9).length;
+    if (eliteCount >= 3) {
+      return Math.round(base * 1.8);
+    }
+  }
+  return base;
+}
+
+export function getXpBankCap(state: CareerState): number {
+  const tierCap = getTierSkillCap(state.tier);
+  const nextCosts = (Object.values(state.player.skills) as number[])
+    .filter((lvl) => lvl < tierCap && lvl < 10)
+    .map((lvl) => getSkillUpgradeCost(lvl, state.player.skills));
+  if (nextCosts.length === 0) return XP_BANK_CAP;
+  const cheapest = Math.min(...nextCosts);
+  // Strict 250 cap while any available skill costs <= 250; lift only to the next exact skill cost for Nv. 7-10
+  return Math.max(XP_BANK_CAP, cheapest);
+}
+
+export function getExpectedXpPerRace(state: CareerState): number {
+  const recent = state.seasonResults.slice(-4);
+  if (recent.length > 0) {
+    const sum = recent.reduce((acc, r) => acc + getRaceXpGain(state, r), 0);
+    return Math.max(15, Math.round(sum / recent.length));
+  }
+  const baseByTier: Record<Tier, number> = {
+    KART: 35,
+    F4: 45,
+    F3: 52,
+    F2: 60,
+    F1: 70,
+  };
+  return baseByTier[state.tier];
 }
 
 export function getCarUpgradeCost(
@@ -74,38 +129,39 @@ export function getCarUpgradeCost(
   const effectiveVal = Math.min(99, team.upgrades[branch] + curExcl);
   const branchLevel = Math.max(0, effectiveVal - TIER_RD_BASE[state.tier]);
   const discount = state.player.traits.includes('Engenheiro Honorário') ? 0.85 : 1;
-  const baseCost = Math.round((120 + branchLevel * 10) * discount);
-  const cost = risky ? Math.round(baseCost * 1.15) : baseCost;
+  const baseCost = Math.round((108 + branchLevel * 18) * discount);
+  const cost = risky ? baseCost + 30 : baseCost;
   return { cost, branchLevel, effectiveVal };
 }
 
+export function getFacilityUpgradeCost(salary: number, currentLevel: number): number {
+  return Math.max(5, Math.round(salary * 0.08 * currentLevel));
+}
+
+export function getAnnualLivingCost(salary: number): number {
+  return Math.max(0, Math.round(salary * 0.12));
+}
+
 export function getRaceXpGain(state: CareerState, result: RaceWeekendResult): number {
-  const team = getPlayerTeam(state);
-  const rawXpGain =
-    120 +
-    (result.finishPos === 1
-      ? 145
+  const posBonus =
+    result.finishPos === 1
+      ? 35
       : result.finishPos <= 3
-        ? 105
+        ? 25
         : result.finishPos <= 5
-          ? 80
+          ? 18
           : result.finishPos <= 10
-            ? 55
-            : 30) +
-    (result.pole ? 45 : 0) +
-    (result.fastestLap ? 30 : 0);
-  const tierMult = TIER_XP_MULTIPLIER[state.tier];
-  const simMult = 1 + (team.facilities.simulador ?? 1) * 0.04;
-  const diffMult = state.difficulty === 'Lenda' ? 1.3 : 1;
-  return Math.round(rawXpGain * tierMult * simMult * diffMult);
+            ? 10
+            : 5;
+  const rawXpGain = 25 + posBonus + (result.pole ? 10 : 0) + (result.fastestLap ? 5 : 0);
+  const fullXp = Math.round(rawXpGain * TIER_XP_MULTIPLIER[state.tier]);
+  return result.simulated ? Math.round(fullXp * 0.7) : fullXp;
 }
 
 export function getRaceRpGain(state: CareerState, result: RaceWeekendResult): number {
-  const baseRp =
-    (state.tier === 'F1' ? 40 : state.tier === 'F2' ? 30 : 24) +
-    (result.finishPos <= 3 ? 12 : result.finishPos <= 10 ? 5 : 0);
-  const engMult = state.hasPersonalEngineer ? 1.1 : 1;
-  return Math.round(baseRp * engMult);
+  const fullRp =
+    TIER_RP_BASE[state.tier] + (result.finishPos <= 3 ? 8 : result.finishPos <= 10 ? 3 : 0);
+  return result.simulated ? Math.round(fullRp * 0.7) : fullRp;
 }
 
 export function getPerRaceSalary(state: CareerState): number {
@@ -115,9 +171,10 @@ export function getPerRaceSalary(state: CareerState): number {
 
 export function getPersonalExpenseCosts(salary: number) {
   return {
-    extraTraining: Math.max(1, Math.round(salary * 0.02)),
+    extraTraining: Math.max(1, Math.round(salary * 0.04)),
     personalPhysio: Math.max(2, Math.round(salary * 0.05)),
     personalEngineer: Math.max(3, Math.round(salary * 0.08)),
+    livingCost: getAnnualLivingCost(salary),
   };
 }
 
@@ -280,17 +337,16 @@ export function createNewCareer(params: {
     personality: params.personality,
     helmet: params.helmet,
     skills: baseSkills,
-    xp: 120,
+    xp: 0,
     stats: {
       reputacao: pers.startingStats.reputacao ?? 16,
       fama: pers.startingStats.fama ?? 12,
-      popularidade: 30,
+      popularidade: pers.startingStats.popularidade ?? 30,
       moral: pers.startingStats.moral ?? 75,
       confiancaEngenheiro: pers.startingStats.confiancaEngenheiro ?? 60,
       relacaoEquipe: pers.startingStats.relacaoEquipe ?? 60,
       formaFisica: 88,
       foco: pers.startingStats.foco ?? 75,
-      fas: pers.startingStats.fas ?? 2500,
     },
     traits: [pers.startingTrait],
     balance: 25, // $25k
@@ -361,7 +417,7 @@ export function createNewCareer(params: {
   const calendar = buildCalendarForTier('KART', seed);
 
   return {
-    saveVersion: 2,
+    saveVersion: 3,
     saveSlotId: params.ironman ? 'ironman' : params.saveSlotId,
     seed,
     ironman: params.ironman,
@@ -381,7 +437,7 @@ export function createNewCareer(params: {
     careerHistory: [],
     driverPoints: {},
     teamPoints: {},
-    resourcePoints: 250,
+    resourcePoints: 0,
     exclusiveUpgrades: {},
     contractTargetPosition: 8,
     contractWinBonus: Math.round(5 * 0.03),
@@ -432,8 +488,7 @@ export function getPlayerOverallRating(player: PlayerProfile): number {
       s.resistencia * 0.9) /
     9;
   const base = 20 + avg * 8;
-  const traitBonus = Math.min(3, player.traits.length * 0.5);
-  return Math.min(99, Math.round(base + traitBonus));
+  return Math.min(99, Math.round(base));
 }
 
 export function getActiveTierDrivers(state: CareerState, tier: Tier): AIDriver[] {
@@ -546,7 +601,7 @@ export function evaluateEventOutcome(
     (Object.keys(scaledStats) as (keyof typeof scaledStats)[]).forEach((k) => {
       const v = scaledStats[k];
       if (typeof v === 'number' && v > 0) {
-        scaledStats[k] = k === 'fas' ? Math.round(v * 0.4) : Math.max(1, Math.round(v * 0.4));
+        scaledStats[k] = Math.max(1, Math.round(v * 0.4));
       }
     });
   }
@@ -610,13 +665,13 @@ export function generateContractOffers(state: CareerState): ContractOffer[] {
   const casualRelegationWarning = isBottomThreeRaw && isCasual;
 
   const teamRelNow = state.player.stats.relacaoEquipe ?? 60;
+  const clauseActive = state.contractHasExitClause !== false;
   const exitClauseTriggered =
     Boolean(state.flags['exit_clause_active']) ||
     teamRelNow < 25 ||
     dismissedByTeam ||
     forcedRelegation ||
-    playerRank > targetPosContract + 4 ||
-    (targetPosContract <= 5 && teamRank > 6) ||
+    (clauseActive && (playerRank > targetPosContract + 4 || (targetPosContract <= 5 && teamRank > 6))) ||
     (isVeteranBottomOnly && !isBottomHalfInTier(currentTeam));
 
   if (state.player.contractYearsLeft > 1 && !exitClauseTriggered) {
@@ -633,8 +688,10 @@ export function generateContractOffers(state: CareerState): ContractOffer[] {
         role: state.player.role,
         winBonus: state.contractWinBonus ?? Math.round(state.player.salary * 0.03),
         targetPosition: targetPosContract,
-        exitClause:
-          targetPosContract <= 5
+        hasExitClause: clauseActive,
+        exitClause: !clauseActive
+          ? 'Sem cláusula de saída antecipada'
+          : targetPosContract <= 5
             ? 'Liberação se carro ficar fora do Top 6 construtores'
             : `Liberação se terminar abaixo de Top ${targetPosContract + 4}`,
         exitClauseActive: false,
@@ -646,10 +703,10 @@ export function generateContractOffers(state: CareerState): ContractOffer[] {
 
   // Shorter junior ladder: promotion threshold + minimum age of next tier
   const promotionThresholds: Partial<Record<Tier, number>> = {
-    KART: 5,
-    F4: 6,
-    F3: 7,
-    F2: 6,
+    KART: 7,
+    F4: 8,
+    F3: 9,
+    F2: 8,
   };
   const nextTier = curIdx < tierOrder.length - 1 ? tierOrder[curIdx + 1] : undefined;
   const promoMaxRank = promotionThresholds[state.tier];
@@ -924,13 +981,41 @@ export function getDriverStandings(state: CareerState, tierFilter?: Tier) {
 export function getTeamStandings(state: CareerState, tierFilter?: Tier) {
   const targetTier = tierFilter ?? state.tier;
   const tierTeams = state.teams.filter((t) => t.tier === targetTier);
+
+  // Countback tiebreakers (wins & podiums in the tier's season results)
+  const driverTeamMap = new Map(state.drivers.map((d) => [d.id, d.teamId]));
+  const winsCount = new Map<string, number>();
+  const podiumsCount = new Map<string, number>();
+  state.seasonResults.forEach((r) => {
+    if (r.tier !== targetTier) return;
+    if (r.standingsSnapshot && r.standingsSnapshot.length > 0) {
+      r.standingsSnapshot.forEach((snap) => {
+        const tId = driverTeamMap.get(snap.driverId);
+        if (!tId) return;
+        if (snap.pos === 1) winsCount.set(tId, (winsCount.get(tId) ?? 0) + 1);
+        if (snap.pos <= 3) podiumsCount.set(tId, (podiumsCount.get(tId) ?? 0) + 1);
+      });
+    } else if (r.podium && r.podium.length > 0) {
+      r.podium.forEach((p) => {
+        const tId = driverTeamMap.get(p.driverId);
+        if (!tId) return;
+        if (p.pos === 1) winsCount.set(tId, (winsCount.get(tId) ?? 0) + 1);
+        if (p.pos <= 3) podiumsCount.set(tId, (podiumsCount.get(tId) ?? 0) + 1);
+      });
+    }
+  });
+
   return tierTeams
     .map((team) => ({
       team,
       points: state.teamPoints[team.id] ?? 0,
+      wins: winsCount.get(team.id) ?? 0,
+      podiums: podiumsCount.get(team.id) ?? 0,
     }))
     .sort((a, b) => {
       if (b.points !== a.points) return b.points - a.points;
+      if (b.wins !== a.wins) return b.wins - a.wins;
+      if (b.podiums !== a.podiums) return b.podiums - a.podiums;
       return b.team.carRating - a.team.carRating;
     });
 }
@@ -1010,6 +1095,14 @@ function createUniqueRookie(params: {
     Math.min(84, Math.round((carRating + baseByTier[tier]) / 2 + (rng() - 0.5) * 4))
   );
   const ageByTier: Record<Tier, number> = { KART: 14, F4: 15, F3: 17, F2: 19, F1: 20 };
+  const rookieAge = ageByTier[tier] + Math.floor(rng() * 2);
+  const aiProfile = buildRookieAIProfile({
+    id,
+    age: rookieAge,
+    tier,
+    baseRating: baseRat,
+    rng,
+  });
 
   return {
     id,
@@ -1018,13 +1111,19 @@ function createUniqueRookie(params: {
     number: num,
     nationality: nat.nat,
     flag: nat.flag,
-    age: ageByTier[tier] + Math.floor(rng() * 2),
+    age: rookieAge,
     teamId,
     tier,
     rating: baseRat,
     racecraft: Math.max(35, baseRat + Math.round((rng() - 0.5) * 4)),
-    wetSkill: Math.max(35, baseRat + Math.round((rng() - 0.5) * 6)),
-    consistency: Math.max(35, baseRat + Math.round((rng() - 0.5) * 4)),
+    wetSkill: aiProfile.wetSkill,
+    consistency: aiProfile.consistency,
+    aggression: aiProfile.aggression,
+    experience: aiProfile.experience,
+    tyreManagement: aiProfile.tyreManagement,
+    qualifyingPace: aiProfile.qualifyingPace,
+    pressureComposure: aiProfile.pressureComposure,
+    archetype: aiProfile.archetype,
     salary: tier === 'KART' ? 5 : tier === 'F4' ? 35 : tier === 'F3' ? 180 : tier === 'F2' ? 520 : 1200,
     contractYears: 1,
     potential: Math.min(97, baseRat + 12 + Math.floor(rng() * 6)),
@@ -1104,6 +1203,19 @@ export function validateCareerIntegrity(state: CareerState): string[] {
       seenNumbers.add(d.number);
     });
   });
+
+  const playerDrv = driverMap.get(state.player.id);
+  if (!playerDrv) {
+    violations.push(`Jogador ${state.player.id} ausente em state.drivers.`);
+  } else {
+    if (playerDrv.tier !== state.tier) {
+      violations.push(`Jogador ${state.player.id} possui tier=${playerDrv.tier} (esperado ${state.tier}).`);
+    }
+    const playerTeam = state.teams.find((t) => t.id === playerDrv.teamId);
+    if (!playerTeam || playerTeam.tier !== state.tier || !playerTeam.drivers.includes(state.player.id)) {
+      violations.push(`Jogador ${state.player.id} não está alocado em equipe válida da ${state.tier}.`);
+    }
+  }
 
   return violations;
 }
@@ -1380,11 +1492,11 @@ export function finalizeSeasonAndAdvance(
   const nextAge = state.player.age + 1;
   const rng = mulberry32(state.seed + nextYear * 131);
 
-  // Age-based physical skill decline (34+: -1, 38+: -2)
+  // Age-based physical skill decline (31+: -1, 34+: -2, 38+: -3)
   let nextPlayerSkills = { ...state.player.skills };
   let declineNote: string | undefined;
-  if (nextAge >= 34) {
-    const decayAmt = nextAge >= 38 ? 2 : 1;
+  if (nextAge >= 31) {
+    const decayAmt = nextAge >= 38 ? 3 : nextAge >= 34 ? 2 : 1;
     const eligible = PHYSICAL_DECAY_SKILLS.filter((item) => nextPlayerSkills[item.key] > 1);
     const pool = eligible.length > 0 ? eligible : PHYSICAL_DECAY_SKILLS;
     const picked = pool[Math.floor(rng() * pool.length)];
@@ -1394,20 +1506,30 @@ export function finalizeSeasonAndAdvance(
     declineNote = `Aos ${nextAge} anos, seu desgaste físico reduziu ${picked.label} de ${prevVal} para ${nextVal} (-${prevVal - nextVal}).`;
   }
 
-  // Authentic F1 pre-season winter testing polish when graduating from junior ladder
-  if (state.tier !== 'F1' && chosenOffer.tier === 'F1') {
-    const allSkillKeys = Object.keys(nextPlayerSkills) as SkillKey[];
-    let guard = 0;
-    while (
-      getPlayerOverallRating({ ...state.player, age: nextAge, skills: nextPlayerSkills }) < 82 &&
-      guard < 20
-    ) {
-      const lowest = [...allSkillKeys]
-        .filter((k) => nextPlayerSkills[k] < 8)
-        .sort((a, b) => nextPlayerSkills[a] - nextPlayerSkills[b])[0];
-      if (!lowest) break;
-      nextPlayerSkills[lowest] += 1;
-      guard++;
+  // Authentic pre-season winter testing polish when graduating up a category (F4/F3/F2/F1)
+  const tierOrderPolish: Tier[] = ['KART', 'F4', 'F3', 'F2', 'F1'];
+  if (tierOrderPolish.indexOf(chosenOffer.tier) > tierOrderPolish.indexOf(state.tier)) {
+    const promoFloors: Partial<Record<Tier, { minOvr: number; maxSkill: number }>> = {
+      F4: { minOvr: 53, maxSkill: 5 },
+      F3: { minOvr: 64, maxSkill: 6 },
+      F2: { minOvr: 75, maxSkill: 7 },
+      F1: { minOvr: 82, maxSkill: 8 },
+    };
+    const floor = promoFloors[chosenOffer.tier];
+    if (floor) {
+      const allSkillKeys = Object.keys(nextPlayerSkills) as SkillKey[];
+      let guard = 0;
+      while (
+        getPlayerOverallRating({ ...state.player, age: nextAge, skills: nextPlayerSkills }) < floor.minOvr &&
+        guard < 20
+      ) {
+        const lowest = [...allSkillKeys]
+          .filter((k) => nextPlayerSkills[k] < floor.maxSkill)
+          .sort((a, b) => nextPlayerSkills[a] - nextPlayerSkills[b])[0];
+        if (!lowest) break;
+        nextPlayerSkills[lowest] += 1;
+        guard++;
+      }
     }
   }
 
@@ -1472,7 +1594,9 @@ export function finalizeSeasonAndAdvance(
     const tPos = teamStandings.findIndex((ts) => ts.team.id === t.id) + 1;
     const past = t.tier === state.tier && tPos > 0 ? [...t.pastPositions.slice(-3), tPos] : t.pastPositions;
     let budget = t.budget;
-    if (t.tier === 'F1') {
+    const isPlayerOwnedF1Team =
+      state.player.isTeamOwner && state.player.ownedTeamId === t.id && state.tier === 'F1';
+    if (t.tier === 'F1' && !isPlayerOwnedF1Team) {
       const f1Pos = tPos > 0 ? tPos : 8;
       budget += Math.max(35, 160 - (f1Pos - 1) * 11);
     }
@@ -1558,18 +1682,55 @@ export function finalizeSeasonAndAdvance(
       return { ...d, retired: true, teamId: '', isFreeAgent: false };
     }
     const age = d.age + 1;
+    const prevAI = getDriverAIProfile(d);
     let rating = d.rating;
+    let qualifyingPace = prevAI.qualifyingPace;
+    let consistency = prevAI.consistency;
+    let tyreManagement = prevAI.tyreManagement;
+    let pressureComposure = prevAI.pressureComposure;
+    let aggression = prevAI.aggression;
+    const experience = Math.min(99, prevAI.experience + (d.tier === 'F1' ? 3 : 4));
+
     if (age <= 27 && rating < d.potential) {
-      rating = Math.min(d.potential, rating + Math.ceil(rng() * 2));
+      const gain = Math.ceil(rng() * 2);
+      rating = Math.min(d.potential, rating + gain);
+      qualifyingPace = Math.min(99, qualifyingPace + gain);
+      consistency = Math.min(99, consistency + (rng() < 0.7 ? 1 : 0));
+      tyreManagement = Math.min(99, tyreManagement + (rng() < 0.75 ? 1 : 0));
+      pressureComposure = Math.min(99, pressureComposure + (rng() < 0.7 ? 1 : 0));
+    } else if (age <= 33) {
+      tyreManagement = Math.min(99, tyreManagement + (rng() < 0.4 ? 1 : 0));
+      pressureComposure = Math.min(99, pressureComposure + (rng() < 0.35 ? 1 : 0));
+      if (aggression > 72 && rng() < 0.25) aggression -= 1;
     } else if (age >= 34) {
-      rating = Math.max(65, rating - (age >= 38 ? 2 : Math.floor(rng() * 2)));
+      const drop = age >= 38 ? 2 : Math.floor(rng() * 2);
+      rating = Math.max(65, rating - drop);
+      qualifyingPace = Math.max(62, qualifyingPace - drop);
+      if (aggression > 68 && rng() < 0.4) aggression -= 1;
     }
+
+    const updatedAI = {
+      aggression,
+      consistency,
+      experience,
+      tyreManagement,
+      wetSkill: prevAI.wetSkill,
+      qualifyingPace,
+      pressureComposure,
+    };
     const retired =
       d.tier === 'F1' && ((age >= 42 && rng() > 0.45) || confirmedRetires.has(d.id));
     return {
       ...d,
       age,
       rating,
+      consistency,
+      aggression,
+      experience,
+      tyreManagement,
+      qualifyingPace,
+      pressureComposure,
+      archetype: computeDriverArchetype(updatedAI, age),
       retired,
       teamId: retired ? '' : d.teamId,
       isFreeAgent: retired ? false : Boolean(d.isFreeAgent),
@@ -1676,6 +1837,7 @@ export function finalizeSeasonAndAdvance(
           if (displaced) {
             displaced.isFreeAgent = true;
             displaced.teamId = '';
+            displaced.tier = destTier;
           }
           pDrv.tier = destTier;
           pDrv.teamId = destTeam.id;
@@ -1854,7 +2016,7 @@ export function finalizeSeasonAndAdvance(
   const changedTeam = chosenOffer.teamId !== currentTeam.id;
   const prevMissStreak = state.contractMissStreak ?? 0;
   const nextMissStreak =
-    state.contractTargetPosition === undefined
+    state.contractTargetPosition === undefined || chosenOffer.isReserve
       ? 0
       : metSeasonTarget
         ? 0
@@ -1903,10 +2065,12 @@ export function finalizeSeasonAndAdvance(
     highlight: true,
   });
 
-  // 25% signing salary + 15% previous season target bonus (remaining 75% paid per race)
+  // 25% signing salary + 15% previous season target bonus - 12% automatic living cost
   const ageDecline = nextAge >= 38 ? -5 : nextAge >= 34 ? -2 : 0;
   const targetBonus = metSeasonTarget ? Math.round(state.player.salary * 0.15) : 0;
+  const livingCostK = getAnnualLivingCost(state.player.salary);
   const signingSalary = Math.round(chosenOffer.salary * 0.25);
+  const repSeasonDelta = metSeasonTarget ? 0 : -1;
 
   const nextUnlocked = [...state.unlockedAchievements];
   if (protegePromotedToF1 && !nextUnlocked.includes('ach_protege_f1')) {
@@ -1915,7 +2079,7 @@ export function finalizeSeasonAndAdvance(
 
   let nextState: CareerState = {
     ...state,
-    saveVersion: 2,
+    saveVersion: 3,
     year: nextYear,
     tier: chosenOffer.tier,
     round: 0,
@@ -1925,12 +2089,16 @@ export function finalizeSeasonAndAdvance(
       age: nextAge,
       skills: nextPlayerSkills,
       salary: chosenOffer.salary,
-      balance: Math.max(0, state.player.balance + signingSalary + targetBonus + sponsorBonusK - protegeCostK),
+      balance: Math.max(
+        0,
+        state.player.balance + signingSalary + targetBonus + sponsorBonusK - livingCostK - protegeCostK
+      ),
       contractYearsLeft: chosenOffer.years,
       role: chosenOffer.role,
       isOwnerModeUnlocked: ownerUnlocked,
       stats: {
         ...state.player.stats,
+        reputacao: Math.max(0, Math.min(100, state.player.stats.reputacao + repSeasonDelta)),
         formaFisica: Math.max(55, Math.min(100, state.player.stats.formaFisica + 5 + ageDecline)),
         moral: Math.min(100, state.player.stats.moral + (playerRank === 1 ? 12 : metSeasonTarget ? 6 : 4)),
       },
@@ -1943,18 +2111,22 @@ export function finalizeSeasonAndAdvance(
     careerHistory: [...state.careerHistory, yearRecord],
     driverPoints: {},
     teamPoints: {},
-    resourcePoints: state.resourcePoints + (chosenOffer.tier === 'F1' ? 90 : 50),
+    resourcePoints: state.resourcePoints,
     exclusiveUpgrades: changedTeam ? {} : { ...(state.exclusiveUpgrades ?? {}) },
     contractTargetPosition: chosenOffer.targetPosition,
     contractWinBonus: chosenOffer.winBonus,
+    contractHasExitClause: chosenOffer.hasExitClause ?? true,
     contractMissStreak: nextMissStreak,
     isReserveSeason: Boolean(chosenOffer.isReserve),
     reserveRacesAllowed: chosenOffer.isReserve ? 3 : 0,
     playerInterestRumorTeamId: confirmedPlayerInterestTeamId,
     lastCalendarShiftNote,
     extraTrainingRoundKey: undefined,
-    hasPersonalPhysio: false,
-    hasPersonalEngineer: false,
+    lastLivingCostK: livingCostK,
+    lastSeasonTargetMissed: !metSeasonTarget,
+    hasPersonalPhysio: Boolean(state.personalStaffAuto),
+    hasPersonalEngineer: Boolean(state.personalStaffAuto),
+    personalStaffAuto: Boolean(state.personalStaffAuto),
     lastDeclineNote: declineNote,
     rival: state.rival,
     unlockedAchievements: nextUnlocked,
@@ -1962,6 +2134,7 @@ export function finalizeSeasonAndAdvance(
     protege: nextProtege,
     activeRegulation: chosenOffer.tier === 'F1' ? nextActiveRegulation : null,
     pendingRegulationSummary: regulationSummary,
+    pendingTierDebut: isTierHigher(chosenOffer.tier, state.tier) ? chosenOffer.tier : null,
     teammateRel: changedTeam ? 65 : (state.teammateRel ?? 65),
     flags: {
       ...state.flags,
@@ -2694,6 +2867,7 @@ export function computeLegacySummary(state: CareerState) {
     totalPoles,
     f1Titles,
     juniorTitles,
+    simulatedRaces: state.simulatedRaces ?? 0,
   };
 }
 

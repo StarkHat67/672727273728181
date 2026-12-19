@@ -27,7 +27,7 @@ export const RegulationModal: React.FC<RegulationModalProps> = ({
       >
         <div className="apex-checkered-bar h-2 -mx-5 -mt-5 sm:-mx-7 sm:-mt-7 mb-5 opacity-70" />
 
-        <div className="flex items-center gap-2 text-xs uppercase tracking-wider font-bold" style={{ color: accentColor }}>
+        <div className="flex items-center gap-2 text-xs font-medium" style={{ color: accentColor }}>
           <Sparkles className="w-4 h-4" />
           Novo Regulamento Técnico F1 · {regulation.year}
         </div>
@@ -46,7 +46,7 @@ export const RegulationModal: React.FC<RegulationModalProps> = ({
         {/* Winners & Losers */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">
           <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
-            <span className="text-xs font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1 mb-1">
+            <span className="text-xs font-medium text-emerald-300 flex items-center gap-1 mb-1">
               <ArrowUpRight className="w-4 h-4" />
               Vencedores
             </span>
@@ -55,8 +55,8 @@ export const RegulationModal: React.FC<RegulationModalProps> = ({
             </p>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30">
-            <span className="text-xs font-bold uppercase tracking-wider text-rose-300 flex items-center gap-1 mb-1">
+          <div className="p-3.5 rounded-xl bg-white/[0.08] border border-white/20">
+            <span className="text-xs font-medium text-red-300 flex items-center gap-1 mb-1">
               <ArrowDownRight className="w-4 h-4" />
               Perdedores
             </span>
@@ -68,7 +68,7 @@ export const RegulationModal: React.FC<RegulationModalProps> = ({
 
         {/* Top 3 Most Affected Teams Before / After */}
         <div className="mt-5">
-          <h3 className="text-xs uppercase tracking-wider text-slate-400 font-semibold mb-3">
+          <h3 className="text-xs text-slate-400 font-medium mb-3">
             3 Equipes Mais Afetadas (Antes → Depois)
           </h3>
           <div className="space-y-3">
@@ -92,7 +92,7 @@ export const RegulationModal: React.FC<RegulationModalProps> = ({
                         className={`text-xs font-bold px-2 py-0.5 rounded-full ${
                           positive
                             ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-rose-500/20 text-rose-300'
+                            : 'bg-white/[0.08] text-red-300'
                         }`}
                       >
                         {positive ? `+${sh.delta}` : sh.delta}
