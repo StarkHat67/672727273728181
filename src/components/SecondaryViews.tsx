@@ -31,7 +31,8 @@ import {
   isSprintWeekend,
 } from '../engine/careerEngine';
 import { getRaceLaps } from '../engine/raceEngine';
-import { CareerState, CarUpgrades, MainTab, SkillKey, TeamFacilities } from '../types/game';
+import { CareerState, CarComponentId, CarUpgrades, DevelopmentRisk, MainTab, SkillKey, TeamFacilities } from '../types/game';
+import { CarDevelopmentView } from './CarDevelopmentView';
 import { HelmetSVG } from './HelmetSVG';
 import { TeamBadge } from './TeamBadge';
 
@@ -41,6 +42,11 @@ interface SecondaryViewProps {
   onStartRace: () => void;
   onNavigate?: (tab: MainTab) => void;
   onUpgradeCar: (branch: keyof CarUpgrades, risky: boolean, shareWithMate: boolean) => void;
+  onStartComponentDev?: (componentId: CarComponentId, scope: DevelopmentRisk, shareWithMate: boolean) => void;
+  onRushOrder?: (orderId: string) => void;
+  onCancelOrder?: (orderId: string) => void;
+  onSetNextGenFocus?: (focusPct: number) => void;
+  onInvestNextGen?: (mode: 'budget' | 'rp') => void;
   onUpgradeFacility: (fac: keyof TeamFacilities) => void;
   onUpgradeSkill: (skill: SkillKey) => void;
   onBuyExtraTraining: () => void;
@@ -58,6 +64,11 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
   onStartRace,
   onNavigate,
   onUpgradeCar,
+  onStartComponentDev,
+  onRushOrder,
+  onCancelOrder,
+  onSetNextGenFocus,
+  onInvestNextGen,
   onUpgradeFacility,
   onUpgradeSkill,
   onBuyExtraTraining,
@@ -666,22 +677,40 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
                 Rumores de Transferência ({state.activeRumors.length})
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {state.activeRumors.map((rm) => (
-                  <div key={rm.id} className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
-                    <div className="flex items-center justify-between gap-2 text-xs mb-1">
-                      <span className="font-semibold text-white">
-                        {rm.kind === 'player_interest'
-                          ? 'Interesse em você'
-                          : rm.kind === 'veteran_retire'
-                            ? 'Aposentadoria'
-                            : 'Mercado IA'}
-                      </span>
-                      <span className="text-slate-400 capitalize">{rm.status}</span>
+                {state.activeRumors.map((rm) => {
+                  const kindLabel =
+                    rm.kind === 'player_interest'
+                      ? 'Interesse em você'
+                      : rm.kind === 'veteran_retire'
+                        ? 'Aposentadoria'
+                        : rm.kind === 'midseason_swap'
+                          ? 'Troca no meio da temporada'
+                          : rm.kind === 'bidding_war'
+                            ? 'Disputa entre equipes'
+                            : rm.kind === 'academy_promo'
+                              ? 'Promoção de academia'
+                              : rm.kind === 'hot_seat'
+                                ? 'Assento em risco'
+                                : 'Mercado IA';
+                  return (
+                    <div key={rm.id} className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
+                      <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                        <span className="font-semibold text-white">{kindLabel}</span>
+                        <span className="text-slate-400 font-mono-num">
+                          {typeof rm.confidencePct === 'number' ? `${rm.confidencePct}% · ` : ''}
+                          <span className="capitalize">{rm.status}</span>
+                        </span>
+                      </div>
+                      <div className="text-sm font-bold text-white leading-snug">{rm.headline}</div>
+                      <p className="text-xs text-slate-300 mt-1 leading-relaxed">{rm.summary}</p>
+                      {rm.reason && (
+                        <p className="text-[11px] text-slate-400 mt-1.5 leading-snug border-t border-white/[0.06] pt-1.5">
+                          Motivo: {rm.reason}
+                        </p>
+                      )}
                     </div>
-                    <div className="text-sm font-bold text-white leading-snug">{rm.headline}</div>
-                    <p className="text-xs text-slate-300 mt-1 leading-relaxed">{rm.summary}</p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -732,13 +761,6 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
 
   // ==================== P&D DO CARRO & FÁBRICA ====================
   if (tab === 'rd') {
-    const branches: { key: keyof CarUpgrades; label: string; desc: string }[] = [
-      { key: 'aero', label: 'Aerodinâmica', desc: 'Aumenta aderência em curvas de média e alta velocidade.' },
-      { key: 'motor', label: 'Motor & ERS', desc: 'Mais potência em retas e eficiência de bateria.' },
-      { key: 'chassi', label: 'Chassi & Suspensão', desc: 'Equilíbrio em zebras e pistas onduladas.' },
-      { key: 'confiabilidade', label: 'Confiabilidade', desc: 'Reduz chance de abandonos mecânicos.' },
-      { key: 'pneus', label: 'Gestão Térmica de Pneus', desc: 'Menor degradação de borracha ao longo do stint.' },
-    ];
     const expenseCosts = getPersonalExpenseCosts(state.player.salary);
     const roundKey = `${state.year}_${state.round}`;
     const trainingUsed = state.extraTrainingRoundKey === roundKey;
@@ -747,92 +769,91 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
 
     return (
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pb-6 space-y-5">
-        <div className="apex-hero-card p-5 sm:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
-            <div>
-              <h2 className="font-display text-3xl font-extrabold text-white">
-                Centro de P&amp;D · {team.carModel}
-              </h2>
-              <p className="text-sm text-slate-300 mt-0.5">
-                Invista Pontos de Recurso ganhos a cada corrida para evoluir o carro (custo sobe conforme o nível do ramo).
-              </p>
+        {onStartComponentDev && onRushOrder && onCancelOrder ? (
+          <CarDevelopmentView
+            state={state}
+            onStartComponentDev={onStartComponentDev}
+            onRushOrder={onRushOrder}
+            onCancelOrder={onCancelOrder}
+            onSetNextGenFocus={onSetNextGenFocus}
+            onInvestNextGen={onInvestNextGen}
+          />
+        ) : (
+          <div className="apex-hero-card p-5 sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
+              <div>
+                <h2 className="font-display text-3xl font-extrabold text-white">
+                  Centro de P&amp;D · {team.carModel}
+                </h2>
+                <p className="text-sm text-slate-300 mt-0.5">
+                  Invista Pontos de Recurso ganhos a cada corrida para evoluir o carro (custo sobe conforme o nível do ramo).
+                </p>
+              </div>
+              <div className="px-4 py-2.5 rounded-xl bg-white/[0.06] border border-white/15">
+                <span className="text-xs text-slate-400 block">Pontos de Recurso</span>
+                <span className="font-display text-3xl font-extrabold text-white font-mono-num">
+                  {state.resourcePoints} PR
+                </span>
+              </div>
             </div>
-            <div className="px-4 py-2.5 rounded-xl bg-white/[0.06] border border-white/15">
-              <span className="text-xs text-slate-400 block">Pontos de Recurso</span>
-              <span className="font-display text-3xl font-extrabold text-white font-mono-num">
-                {state.resourcePoints} PR
-              </span>
+            <div className="flex flex-wrap gap-2.5 mb-5">
+              <button
+                type="button"
+                onClick={() => setRiskyUpgrade((r) => !r)}
+                className={`min-h-[44px] px-4 py-2 rounded-lg text-xs font-semibold border active:scale-[0.97] cursor-pointer ${
+                  riskyUpgrade ? 'bg-white/[0.08] border-white/20 text-white' : 'bg-white/[0.04] border-white/10 text-slate-300'
+                }`}
+              >
+                {riskyUpgrade ? 'Peça arriscada (+3 pts · 60% · +30 PR)' : 'Peça segura (+2 pts · 95%)'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShareUpgrade((s) => !s)}
+                className={`min-h-[44px] px-4 py-2 rounded-lg text-xs font-semibold border active:scale-[0.97] cursor-pointer ${
+                  shareUpgrade ? 'bg-white/15 border-white/30 text-white' : 'bg-white/[0.04] border-white/10 text-slate-300'
+                }`}
+              >
+                {shareUpgrade ? 'Compartilhar peça (+4 Relação)' : 'Peça exclusiva (−8 Relação)'}
+              </button>
             </div>
-          </div>
-
-          {/* Upgrade Options Toggles */}
-          <div className="flex flex-wrap gap-2.5 mb-5">
-            <button
-              type="button"
-              onClick={() => setRiskyUpgrade((r) => !r)}
-              className={`min-h-[44px] px-4 py-2 rounded-lg text-xs font-semibold border active:scale-[0.97] cursor-pointer ${
-                riskyUpgrade
-                  ? 'bg-white/[0.08] border-white/20 text-white'
-                  : 'bg-white/[0.04] border-white/10 text-slate-300'
-              }`}
-            >
-              {riskyUpgrade
-                ? 'Peça arriscada (+3 pts · 60% · +30 PR)'
-                : 'Peça segura (+2 pts · 95%)'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShareUpgrade((s) => !s)}
-              className={`min-h-[44px] px-4 py-2 rounded-lg text-xs font-semibold border active:scale-[0.97] cursor-pointer ${
-                shareUpgrade
-                  ? 'bg-white/15 border-white/30 text-white'
-                  : 'bg-white/[0.04] border-white/10 text-slate-300'
-              }`}
-            >
-              {shareUpgrade ? 'Compartilhar peça (+4 Relação)' : 'Peça exclusiva (−8 Relação)'}
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {branches.map((b) => {
-              const exclBonus = state.exclusiveUpgrades?.[b.key] ?? 0;
-              const { cost, effectiveVal: val } = getCarUpgradeCost(state, b.key, riskyUpgrade);
-              const canAfford = state.resourcePoints >= cost && val < 99;
-              return (
-                <div key={b.key} className="p-4 rounded-xl bg-white/[0.03] border border-white/10 flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="text-base font-semibold text-white">
-                        {b.label}
-                        {exclBonus > 0 && (
-                          <span className="ml-1.5 text-xs font-bold" style={{ color: team.primaryColor }}>
-                            +{exclBonus} excl.
-                          </span>
-                        )}
-                      </span>
-                      <span className="font-mono-num font-bold text-lg" style={{ color: team.primaryColor }}>
-                        {val}/99
-                      </span>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {([
+                { key: 'aero', label: 'Aerodinâmica', desc: 'Aumenta aderência em curvas de média e alta velocidade.' },
+                { key: 'motor', label: 'Motor & ERS', desc: 'Mais potência em retas e eficiência de bateria.' },
+                { key: 'chassi', label: 'Chassi & Suspensão', desc: 'Equilíbrio em zebras e pistas onduladas.' },
+                { key: 'confiabilidade', label: 'Confiabilidade', desc: 'Reduz chance de abandonos mecânicos.' },
+                { key: 'pneus', label: 'Gestão Térmica de Pneus', desc: 'Menor degradação de borracha ao longo do stint.' },
+              ] as { key: keyof CarUpgrades; label: string; desc: string }[]).map((b) => {
+                const { cost, effectiveVal: val } = getCarUpgradeCost(state, b.key, riskyUpgrade);
+                const canAfford = state.resourcePoints >= cost && val < 99;
+                return (
+                  <div key={b.key} className="p-4 rounded-xl bg-white/[0.03] border border-white/10 flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="text-base font-semibold text-white">{b.label}</span>
+                        <span className="font-mono-num font-bold text-lg" style={{ color: team.primaryColor }}>
+                          {val}/99
+                        </span>
+                      </div>
+                      <div className="h-2 rounded-full bg-white/10 overflow-hidden mb-3">
+                        <div className="h-full rounded-full" style={{ width: `${val}%`, backgroundColor: team.primaryColor }} />
+                      </div>
+                      <p className="text-sm text-slate-300">{b.desc}</p>
                     </div>
-                    <div className="h-2 rounded-full bg-white/10 overflow-hidden mb-3">
-                      <div className="h-full rounded-full" style={{ width: `${val}%`, backgroundColor: team.primaryColor }} />
-                    </div>
-                    <p className="text-sm text-slate-300">{b.desc}</p>
+                    <button
+                      type="button"
+                      disabled={!canAfford}
+                      onClick={() => onUpgradeCar(b.key, riskyUpgrade, shareUpgrade)}
+                      className="mt-4 w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-white/10 hover:bg-white/20 active:scale-[0.97] disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      {val >= 99 ? 'Nível Máximo' : `Desenvolver (${cost} PR)`}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    disabled={!canAfford}
-                    onClick={() => onUpgradeCar(b.key, riskyUpgrade, shareUpgrade)}
-                    className="mt-4 w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-white/10 hover:bg-white/20 active:scale-[0.97] disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
-                  >
-                    {val >= 99 ? 'Nível Máximo' : `Desenvolver (${cost} PR)`}
-                  </button>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Equipe Pessoal (toggle automático) & Treino Privado (custo de oportunidade) */}
         <div className="apex-card p-5 sm:p-6">

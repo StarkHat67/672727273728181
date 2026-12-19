@@ -1,5 +1,8 @@
 import { CareerState, GameSettings, Tier } from '../types/game';
+import { createEmptyCarDevelopment } from './carDevelopment';
 import { enrichDriverAIProfile } from './driverAI';
+import { createEmptyDriverMarket, enrichDriverMarketProfile } from './driverMarket';
+import { createInitialRegulationSystem } from './regulations';
 
 export const CURRENT_SAVE_VERSION = 3;
 
@@ -231,6 +234,26 @@ export function migrateCareerState(state: CareerState): CareerState {
     protege: state.protege ?? null,
     activeRegulation: state.activeRegulation ?? null,
     pendingRegulationSummary: state.pendingRegulationSummary ?? null,
+    regulationSystem: (() => {
+      const rs = state.regulationSystem;
+      if (rs && typeof rs === 'object' && rs.teamPrep && Array.isArray(rs.eraHistory)) {
+        return {
+          ...rs,
+          eraHistory: rs.eraHistory.slice(0, 25),
+          powerHistory: Array.isArray(rs.powerHistory) ? rs.powerHistory.slice(0, 25) : [],
+        };
+      }
+      const created = createInitialRegulationSystem(
+        Array.isArray(state.teams) ? state.teams : [],
+        typeof state.seed === 'number' ? state.seed : 42,
+        typeof state.year === 'number' ? state.year : 2025
+      );
+      if (state.activeRegulation) {
+        created.currentEraYear = state.activeRegulation.year;
+        created.currentEraTitle = state.activeRegulation.title;
+      }
+      return created;
+    })(),
     pendingTierDebut: state.pendingTierDebut ?? null,
     teammateRel:
       typeof state.teammateRel === 'number' && Number.isFinite(state.teammateRel)
@@ -275,9 +298,44 @@ export function migrateCareerState(state: CareerState): CareerState {
         : 0,
     driverPoints: state.driverPoints ?? {},
     teamPoints: state.teamPoints ?? {},
+    driverMarket: (() => {
+      const base = createEmptyDriverMarket();
+      const dm = state.driverMarket;
+      if (!dm || typeof dm !== 'object') return base;
+      return {
+        negotiations: Array.isArray(dm.negotiations) ? dm.negotiations : [],
+        preContracts: Array.isArray(dm.preContracts) ? dm.preContracts : [],
+        transferLog: Array.isArray(dm.transferLog) ? dm.transferLog : [],
+        lastEvaluatedRoundKey: typeof dm.lastEvaluatedRoundKey === 'string' ? dm.lastEvaluatedRoundKey : undefined,
+        midSeasonWindowOpen: Boolean(dm.midSeasonWindowOpen),
+        hotSeatDriverIds: Array.isArray(dm.hotSeatDriverIds) ? dm.hotSeatDriverIds : [],
+        retiringSoonDriverIds: Array.isArray(dm.retiringSoonDriverIds) ? dm.retiringSoonDriverIds : [],
+      };
+    })(),
+    carDevelopment: (() => {
+      const cd = state.carDevelopment;
+      if (
+        cd &&
+        typeof cd === 'object' &&
+        cd.teams &&
+        typeof cd.teams === 'object' &&
+        Object.keys(cd.teams).length > 0
+      ) {
+        return {
+          teams: cd.teams,
+          history: Array.isArray(cd.history) ? cd.history.slice(0, 40) : [],
+          lastEvaluatedRoundKey:
+            typeof cd.lastEvaluatedRoundKey === 'string' ? cd.lastEvaluatedRoundKey : undefined,
+        };
+      }
+      return createEmptyCarDevelopment(
+        Array.isArray(state.teams) ? state.teams : [],
+        typeof state.seed === 'number' ? state.seed : 42
+      );
+    })(),
     drivers: Array.isArray(state.drivers)
       ? state.drivers.map((d) => ({
-          ...enrichDriverAIProfile(d),
+          ...enrichDriverMarketProfile(enrichDriverAIProfile(d)),
           isFreeAgent: Boolean(d.isFreeAgent),
           retired: Boolean(d.retired),
         }))

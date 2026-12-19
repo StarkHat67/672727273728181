@@ -716,6 +716,20 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
             </button>
           </div>
 
+          {(() => {
+            const pc = state.driverMarket?.preContracts.find(
+              (p) => p.isPlayer && p.status === 'assinado' && p.effectiveYear === state.year + 1
+            );
+            if (!pc) return null;
+            return (
+              <div className="mb-4 p-3.5 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-xs sm:text-sm text-emerald-100">
+                <strong>Pré-contrato vigente para {pc.effectiveYear}:</strong> você já possui acordo encaminhado com a{' '}
+                <span className="font-bold text-white">{pc.toTeamName}</span> ({formatSalaryK(pc.salary)}/ano · {pc.years} ano(s) · {pc.role}).
+                A proposta já está destacada abaixo.
+              </div>
+            );
+          })()}
+
           {negNotice && (
             <div className="mb-4 p-3 rounded-lg bg-white/[0.08] border border-white/20 text-xs sm:text-sm text-white flex items-center justify-between gap-2">
               <span>{negNotice}</span>

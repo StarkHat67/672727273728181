@@ -13,20 +13,40 @@ import {
   Wrench,
 } from 'lucide-react';
 import {
+  computeContractBuyoutM,
   DEFAULT_RD_ALLOCATION,
+  getAcademyLabel,
   getCarUpgradeCost,
   getOwnerBuyCostM,
   getOwnerFinancialPreview,
   getPlayerTeam,
 } from '../engine/careerEngine';
+import { getDriverRecentAvg } from '../engine/driverMarket';
 import { CareerState, CarUpgrades, RdAllocation, TeamFacilities } from '../types/game';
 import { TeamBadge } from './TeamBadge';
+
+interface OwnerNegotiateResult {
+  ok: boolean;
+  refused?: boolean;
+  counterSalary?: number;
+  counterRole?: 'Primeiro Piloto' | 'Segundo Piloto' | 'Igualdade';
+  message: string;
+}
 
 interface OwnerModeViewProps {
   state: CareerState;
   onStartRace: () => void;
   onActivateOwnerMode: (teamId: string) => void;
   onOwnerHireDriver: (driverId: string, slotIdx: number) => void;
+  onOwnerNegotiateDriver?: (
+    driverId: string,
+    slotIdx: number,
+    params: {
+      offerSalaryK?: number;
+      years?: 1 | 2 | 3;
+      role?: 'Primeiro Piloto' | 'Segundo Piloto' | 'Igualdade';
+    }
+  ) => OwnerNegotiateResult;
   onOwnerReleaseTeammate: (slotIdx: number) => void;
   onOwnerUpgradeStaff: (staffIdx: number) => void;
   onOwnerUpgradeFacility: (fac: keyof TeamFacilities) => void;
@@ -53,6 +73,7 @@ export const OwnerModeView: React.FC<OwnerModeViewProps> = ({
   onStartRace,
   onActivateOwnerMode,
   onOwnerHireDriver,
+  onOwnerNegotiateDriver,
   onOwnerReleaseTeammate,
   onOwnerUpgradeStaff,
   onOwnerUpgradeFacility,
@@ -62,6 +83,11 @@ export const OwnerModeView: React.FC<OwnerModeViewProps> = ({
   const [section, setSection] = useState<'finances' | 'drivers' | 'staff' | 'rd'>('finances');
   const [marketTierFilter, setMarketTierFilter] = useState<'F1' | 'F2' | 'FA'>('F1');
   const [riskyRd, setRiskyRd] = useState(false);
+  const [negotiatingId, setNegotiatingId] = useState<string | null>(null);
+  const [offerSalaryK, setOfferSalaryK] = useState<number>(3000);
+  const [offerYears, setOfferYears] = useState<1 | 2 | 3>(2);
+  const [offerRole, setOfferRole] = useState<'Primeiro Piloto' | 'Segundo Piloto' | 'Igualdade'>('Igualdade');
+  const [lastNegResult, setLastNegResult] = useState<OwnerNegotiateResult | null>(null);
 
   const playerTeam = getPlayerTeam(state);
   const ownedTeam = state.player.isTeamOwner
@@ -363,27 +389,126 @@ export const OwnerModeView: React.FC<OwnerModeViewProps> = ({
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                       {candidates.map((cand) => {
-                        const hireCostM = Math.max(2, Math.round(cand.salary / 1000));
+                        const buyoutM = cand.isFreeAgent ? 0 : computeContractBuyoutM(cand, false);
+                        const hireCostM = Math.max(1.5, Number((buyoutM + Math.max(1, cand.salary / 1000) * 0.6).toFixed(1)));
                         const mateSlot = ownedTeam.drivers.findIndex((id) => id !== state.player.id);
-                        const canHire = mateSlot >= 0 && ownedTeam.budget >= hireCostM;
+                        const canOpen = mateSlot >= 0;
+                        const academy = getAcademyLabel(cand.academyTeamId);
+                        const recentAvg = getDriverRecentAvg(cand);
+                        const isNeg = negotiatingId === cand.id;
                         return (
-                          <div key={cand.id} className="p-3 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="text-sm font-bold text-white truncate">
-                                {cand.flag} {cand.surname} ({cand.rating})
+                          <div key={cand.id} className="p-3 rounded-lg bg-white/[0.04] border border-white/10 space-y-2.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-sm font-bold text-white truncate">
+                                  {cand.flag} {cand.surname} ({cand.rating})
+                                </div>
+                                <div className="text-xs text-slate-400 font-mono-num">
+                                  {cand.tier} · {cand.age}a · ${(cand.salary / 1000).toFixed(1)}M/ano
+                                </div>
+                                <div className="text-[11px] text-slate-400 font-mono-num mt-0.5">
+                                  {cand.isFreeAgent ? 'Sem contrato' : `${cand.contractYears}a restante(s) · Multa $${buyoutM.toFixed(1)}M`}
+                                  {recentAvg !== null ? ` · Méd. P${recentAvg.toFixed(1)}` : ''}
+                                </div>
+                                {academy && (
+                                  <div className="text-[11px] text-violet-300 mt-0.5 truncate">{academy}</div>
+                                )}
                               </div>
-                              <div className="text-xs text-slate-400 font-mono-num">
-                                {cand.tier} · {cand.age}a · ${(cand.salary / 1000).toFixed(1)}M/ano
-                              </div>
+                              <button
+                                type="button"
+                                disabled={!canOpen}
+                                onClick={() => {
+                                  if (onOwnerNegotiateDriver) {
+                                    setNegotiatingId(isNeg ? null : cand.id);
+                                    setOfferSalaryK(Math.max(500, Math.round(cand.salary * 1.05)));
+                                    setOfferYears(2);
+                                    setOfferRole('Igualdade');
+                                    setLastNegResult(null);
+                                  } else {
+                                    onOwnerHireDriver(cand.id, mateSlot);
+                                  }
+                                }}
+                                className="min-h-[40px] px-3 rounded-lg bg-white/12 hover:bg-white/25 disabled:opacity-35 text-xs font-semibold text-white shrink-0 cursor-pointer"
+                              >
+                                {onOwnerNegotiateDriver ? (isNeg ? 'Fechar' : 'Proposta') : `$${hireCostM.toFixed(0)}M`}
+                              </button>
                             </div>
-                            <button
-                              type="button"
-                              disabled={!canHire}
-                              onClick={() => onOwnerHireDriver(cand.id, mateSlot)}
-                              className="min-h-[40px] px-3 rounded-lg bg-white/12 hover:bg-white/25 disabled:opacity-35 text-xs font-semibold text-white shrink-0 cursor-pointer"
-                            >
-                              ${hireCostM}M
-                            </button>
+
+                            {isNeg && onOwnerNegotiateDriver && mateSlot >= 0 && (
+                              <div className="p-2.5 rounded-lg bg-black/30 border border-white/10 space-y-2 text-xs">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-slate-300">Salário ofertado</span>
+                                  <span className="font-mono-num font-bold text-emerald-400">
+                                    US$ {(offerSalaryK / 1000).toFixed(1)}M/ano
+                                  </span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={Math.max(300, Math.round(cand.salary * 0.6))}
+                                  max={Math.max(2000, Math.round(cand.salary * 2.1))}
+                                  step={100}
+                                  value={offerSalaryK}
+                                  onChange={(e) => setOfferSalaryK(Number(e.target.value))}
+                                  className="w-full accent-white cursor-pointer"
+                                />
+                                <div className="grid grid-cols-3 gap-1">
+                                  {([1, 2, 3] as const).map((yr) => (
+                                    <button
+                                      key={yr}
+                                      type="button"
+                                      onClick={() => setOfferYears(yr)}
+                                      className={`py-1 rounded font-bold cursor-pointer ${offerYears === yr ? 'bg-white text-black' : 'bg-white/10 text-slate-200'}`}
+                                    >
+                                      {yr}A
+                                    </button>
+                                  ))}
+                                </div>
+                                <div className="grid grid-cols-3 gap-1">
+                                  {(['Segundo Piloto', 'Igualdade', 'Primeiro Piloto'] as const).map((role) => (
+                                    <button
+                                      key={role}
+                                      type="button"
+                                      onClick={() => setOfferRole(role)}
+                                      className={`py-1 rounded text-[11px] font-bold cursor-pointer ${offerRole === role ? 'bg-white text-black' : 'bg-white/10 text-slate-200'}`}
+                                    >
+                                      {role === 'Primeiro Piloto' ? '1º' : role === 'Segundo Piloto' ? '2º' : 'Igual'}
+                                    </button>
+                                  ))}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const res = onOwnerNegotiateDriver(cand.id, mateSlot, {
+                                      offerSalaryK,
+                                      years: offerYears,
+                                      role: offerRole,
+                                    });
+                                    setLastNegResult(res);
+                                    if (res.ok) setNegotiatingId(null);
+                                  }}
+                                  className="w-full min-h-[36px] rounded-lg bg-white text-black font-bold cursor-pointer"
+                                >
+                                  Enviar Proposta (custo est. ~${hireCostM.toFixed(1)}M)
+                                </button>
+                                {lastNegResult && !lastNegResult.ok && (
+                                  <div className="p-2 rounded bg-red-500/15 border border-red-500/30 text-red-200 space-y-1.5">
+                                    <p className="leading-snug">{lastNegResult.message}</p>
+                                    {(lastNegResult.counterSalary || lastNegResult.counterRole) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (lastNegResult.counterSalary) setOfferSalaryK(lastNegResult.counterSalary);
+                                          if (lastNegResult.counterRole) setOfferRole(lastNegResult.counterRole);
+                                        }}
+                                        className="px-2 py-1 rounded bg-white/15 hover:bg-white/25 text-white font-semibold cursor-pointer"
+                                      >
+                                        Igualar pedida
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
                         );
                       })}

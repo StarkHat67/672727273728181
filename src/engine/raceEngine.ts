@@ -1,4 +1,5 @@
 import { TIER_CONFIG } from '../data/teams';
+import { computeCarCircuitPerformance } from './carDevelopment';
 import {
   AIDriver,
   CareerState,
@@ -19,17 +20,16 @@ import {
 } from '../types/game';
 import { pickEngineerRadioLine, type RadioSituation } from '../data/paddockImmersion';
 import { getActiveTierDrivers, getDriverStandings, getPlayerOverallRating, getPlayerTeam, mulberry32 } from './careerEngine';
+import { evaluateAiPitDecision, getTeamStrategyProfile, type TeamStrategyStyle } from './aiStrategy';
 import {
   computeDriverPressure,
   decideAiErsMode,
   decideAiPaceMode,
-  getAiPlannedPitFrac,
   getCircuitAffinityBonusSec,
   getDriverAIProfile,
   getDuelOpponentStyleHint,
   getEffectivePressureStrain,
   getTierTraitBaseline,
-  pickAiDryCompound,
 } from './driverAI';
 import {
   advanceTrackRubber,
@@ -105,6 +105,9 @@ export interface RaceCarState {
   inSlipstream?: boolean;
   dirtyAirSec?: number;
   trafficPenaltySec?: number;
+  strategyStyle?: TeamStrategyStyle;
+  lastStrategyCall?: string;
+  strategyBlunders?: number;
 }
 
 export function getRaceLaps(circuit: CircuitData, tier: Tier): number {
@@ -615,11 +618,8 @@ export function simulateQualifying(
       ? Math.min(99, team.carRating + ((excl.aero ?? 0) + (excl.motor ?? 0) + (excl.chassi ?? 0) + (excl.confiabilidade ?? 0) + (excl.pneus ?? 0)) / 5)
       : team.carRating;
 
-    let trackBranchDelta = 0;
-    if (circuit.trackType === 'Downforce') trackBranchDelta = (effAero - team.carRating) * 0.025;
-    else if (circuit.trackType === 'Alta Velocidade') trackBranchDelta = (effMotor - team.carRating) * 0.025;
-    else if (circuit.trackType === 'Rua') trackBranchDelta = ((effAero + effChassi) / 2 - team.carRating) * 0.025;
-    else trackBranchDelta = (effChassi - team.carRating) * 0.025;
+    const carCircuit = computeCarCircuitPerformance(team, circuit, state, isP);
+    const trackBranchDelta = -carCircuit.paceDeltaSec;
 
     const circuitAffinity = isP ? 0 : getCircuitAffinityBonusSec(aiProfile, circuit, 'QUALI', state.tier);
 
@@ -840,6 +840,8 @@ export function createInitialRaceGrid(
       inSlipstream: false,
       dirtyAirSec: 0,
       trafficPenaltySec: 0,
+      strategyStyle: getTeamStrategyProfile(team).style,
+      strategyBlunders: 0,
     };
   });
 }
@@ -887,6 +889,8 @@ export function simulateSingleLap(params: {
   flag: FlagState;
   playerPace: PaceMode;
   playerErsMode?: ErsMode;
+  playerFuelSave?: boolean;
+  suppressLegacyRadio?: boolean;
   playerTeam: TeamData;
   playerState: CareerState;
   pendingPitCompound: TireCompound | null;
@@ -929,6 +933,8 @@ export function simulateSingleLap(params: {
     flag,
     playerPace,
     playerErsMode,
+    playerFuelSave = false,
+    suppressLegacyRadio = false,
     playerState,
     pendingPitCompound,
     pendingPitTimeSec,
@@ -1053,6 +1059,7 @@ export function simulateSingleLap(params: {
   })();
   const isPlayerInTitleFight = playerState.round >= 3 && playerChampionshipRank <= 4;
 
+  const pittingTeamsThisLap = new Set<string>();
   const updated = prevOrder.map((car, index) => {
     if (car.dnf) return { ...car, inPit: false, drsActive: false };
 
@@ -1069,6 +1076,7 @@ export function simulateSingleLap(params: {
     const effMotor = Math.min(99, (team ? team.upgrades.motor : 80) + (excl?.motor ?? 0));
     const effChassi = Math.min(99, (team ? team.upgrades.chassi : 80) + (excl?.chassi ?? 0));
     const effPneus = Math.min(99, (team ? team.upgrades.pneus : 80) + (excl?.pneus ?? 0));
+    const carCircuit = team ? computeCarCircuitPerformance(team, circuit, playerState, c.isPlayer) : null;
     const effCarRating =
       c.isPlayer && excl && team
         ? Math.min(
@@ -1138,7 +1146,8 @@ export function simulateSingleLap(params: {
     c.aiPaceMode = aiDecidedPace;
 
     // Check specific mechanical faults (partial limp issues + terminal DNFs, strictly gated by tier)
-    const mechRisk = Math.max(0.0012, (100 - effRel) * 0.00085);
+    const relCircuitMult = carCircuit ? Math.max(0.7, Math.min(1.35, 1 + (carCircuit.reliabilityMult - 1) * 0.6)) : 1;
+    const mechRisk = Math.max(0.0012, (100 - effRel) * 0.00085 * relCircuitMult);
     const damageEffectsPre = computeDamageEffects(c.carDamagePct ?? 0, c.damageArea);
     const effConsistency = Math.max(25, c.consistency - damageEffectsPre.consistencyPenalty);
     const wetErrorMult =
@@ -1238,79 +1247,69 @@ export function simulateSingleLap(params: {
     // AI Pit strategy (disabled completely in Kart)
     let pitTimeAdded = 0;
     if (pitAllowed && !c.isPlayer && newFlag !== 'VERMELHA' && lap < totalLaps - 1) {
-      const wrongTiresRaw =
-        (newWeather === 'CHUVA_FORTE' && c.compound !== 'CHUVA') ||
-        (newWeather === 'GAROA' && c.compound !== 'INTER' && c.compound !== 'CHUVA') ||
-        (isDryWeather && (c.compound === 'INTER' || c.compound === 'CHUVA'));
-      // Experienced & wet-smart drivers call crossover immediately; rookies occasionally hesitate 1 lap on mixed tracks
-      const crossoverHesitation =
-        wrongTiresRaw &&
-        (newWeather === 'GAROA' || newWeather === 'SECANDO') &&
-        aiExp < 62 &&
-        c.wetSkill < 78 &&
-        rng() < 0.28;
-      const wrongTires = wrongTiresRaw && !crossoverHesitation;
-
-      const dryUsed = new Set<TireCompound>(
-        c.compoundsUsed!.filter((cmp) => cmp === 'MACIO' || cmp === 'MEDIO' || cmp === 'DURO')
-      );
-      const needsTwoCompound = features.hasTwoCompoundRule && !isSprint && isDryWeather && dryUsed.size < 2;
-      const plannedFrac = getAiPlannedPitFrac({
-        carNumber: c.number,
-        index,
-        aggression: aiAgg,
-        tyreManagement: aiTyreMgmt,
-        experience: aiExp,
-        circuit,
-      });
-      const plannedWindowHit = needsTwoCompound && lap >= Math.round(totalLaps * plannedFrac) && c.pitStops === 0;
-      const scPitThreshold = aiExp >= 80 ? 72 : 62;
-      const scPit = features.hasSafetyCar && !isSprint && newFlag === 'SC' && c.tyreHealth < scPitThreshold && c.pitStops === 0;
-      const wornPitThreshold = Math.round(35 + (aiTyreMgmt - 75) * 0.14 + (aiAgg > 84 ? -3 : 0));
-      const gapToPlayerPrePit = playerPrev
-        ? playerPrev.totalTimeSec - (playerPittedLastLap ? pitLaneGreen + 2.4 : 0) - c.totalTimeSec
-        : 999;
-      const reactToUndercut =
-        !isSprint &&
-        isDryWeather &&
-        playerUndercutWindow &&
-        lap >= 3 &&
-        lap < totalLaps - 2 &&
-        c.pitStops === 0 &&
-        shouldAiReactToUndercut({
-          difficulty: playerState.difficulty,
-          strategistRating: stratRating,
+      const decision = evaluateAiPitDecision({
+        car: {
+          driverId: c.driverId,
+          surname: c.surname,
+          teamId: c.teamId,
+          position: c.position,
+          totalTimeSec: c.totalTimeSec,
           tyreHealth: c.tyreHealth,
-          gapToPlayerPrePitSec: gapToPlayerPrePit,
-          rngValue: rng(),
-          aggression: aiAgg,
-          experience: aiExp,
-        });
+          compound: c.compound,
+          pitStops: c.pitStops,
+          inPit: c.inPit,
+          dnf: c.dnf,
+          isPlayer: c.isPlayer,
+          number: c.number,
+          compoundsUsed: c.compoundsUsed!,
+          trafficPenaltySec: c.trafficPenaltySec ?? 0,
+          dirtyAirSec: c.dirtyAirSec ?? 0,
+          carDamagePct: c.carDamagePct ?? 0,
+          damageArea: c.damageArea,
+          wetSkill: c.wetSkill,
+        },
+        index,
+        team,
+        circuit,
+        lap,
+        totalLaps,
+        weather,
+        newWeather,
+        newFlag,
+        forecast,
+        isSprint,
+        hasTwoCompoundRule: features.hasTwoCompoundRule,
+        hasSafetyCar: features.hasSafetyCar,
+        difficulty: playerState.difficulty,
+        pitLaneLoss,
+        pitLaneGreen,
+        aiAgg,
+        aiExp,
+        aiTyreMgmt,
+        prevOrder,
+        playerPrev,
+        playerPittedLastLap,
+        playerUndercutWindow,
+        teammatePittingThisLap: pittingTeamsThisLap.has(c.teamId),
+        rng,
+      });
 
-      if (wrongTires || c.tyreHealth < wornPitThreshold || scPit || plannedWindowHit || reactToUndercut) {
-        const remaining = totalLaps - lap;
-        let nextComp: TireCompound;
-        if (newWeather === 'CHUVA_FORTE') {
-          nextComp = 'CHUVA';
-        } else if (newWeather === 'GAROA') {
-          nextComp = 'INTER';
-        } else {
-          const unusedDry = (['MACIO', 'MEDIO', 'DURO'] as TireCompound[]).filter((cmp) => !dryUsed.has(cmp));
-          const pool = unusedDry.length > 0 ? unusedDry : (['MACIO', 'MEDIO', 'DURO'] as TireCompound[]);
-          nextComp = pickAiDryCompound({
-            remainingLaps: remaining,
-            pool,
-            tyreManagement: aiTyreMgmt,
-            aggression: aiAgg,
-          });
-        }
+      c.strategyStyle = decision.strategyStyle;
+      if (decision.blunder) {
+        c.strategyBlunders = (c.strategyBlunders ?? 0) + 1;
+      }
 
+      if (decision.shouldPit && decision.nextCompound) {
+        const nextComp = decision.nextCompound;
         c.compound = nextComp;
         if (!c.compoundsUsed!.includes(nextComp)) c.compoundsUsed!.push(nextComp);
         c.tyreHealth = 100;
         c.tyreTempC = getIdealTyreTempRange(nextComp, features.isKart).base - 4;
         c.pitStops += 1;
         c.inPit = true;
+        c.lastStrategyCall = decision.shortCallLabel;
+        pittingTeamsThisLap.add(c.teamId);
+
         let repairTime = 0;
         if (c.damageArea === 'ASA' && (c.carDamagePct ?? 0) >= 20) {
           repairTime = 4.5;
@@ -1318,12 +1317,17 @@ export function simulateSingleLap(params: {
           c.damageArea = undefined;
           eventsLog.push(`Volta ${lap}: ${c.surname} troca a asa dianteira nos boxes (+4.5s).`);
         }
-        const aiStopExec = 2.2 + rng() * 0.9 + repairTime;
+        const aiStopExec = 2.2 + rng() * 0.9 + decision.extraPitDelaySec + repairTime;
         pitTimeAdded = pitLaneLoss + aiStopExec;
-        if (reactToUndercut && !wrongTires && !scPit && c.tyreHealth >= wornPitThreshold && playerPrev) {
-          eventsLog.push(
-            `Volta ${lap}: ${c.surname} reage ao undercut de ${playerPrev.surname} e entra nos boxes!`
-          );
+        if (decision.logMessage) {
+          eventsLog.push(decision.logMessage);
+        }
+      } else {
+        if (decision.reason !== 'planned_window') {
+          c.lastStrategyCall = decision.shortCallLabel;
+        }
+        if (decision.logMessage) {
+          eventsLog.push(decision.logMessage);
         }
       }
     }
@@ -1373,9 +1377,15 @@ export function simulateSingleLap(params: {
       if (!c.compoundsUsed!.includes(c.compound)) c.compoundsUsed!.push(c.compound);
     }
 
-    // Lap time model (individual pace, pressure, circuit affinity, weather & consistency)
+    // Lap time model (individual pace, lift & coast fuel save, low-fuel crunch, pressure, circuit affinity, weather & consistency)
     const paceMode: PaceMode = aiDecidedPace;
-    const paceDelta = paceMode === 'ATACAR' ? -0.22 : paceMode === 'POUPAR' ? 0.35 : 0;
+    const fuelSavePaceDelta = c.isPlayer && playerFuelSave && newFlag === 'VERDE' ? 0.26 : 0;
+    const lowFuelCrunchDelta =
+      c.fuelKg <= 3.5 && lap < totalLaps - 1 && newFlag === 'VERDE' ? 1.35 : 0;
+    const paceDelta =
+      (paceMode === 'ATACAR' ? -0.22 : paceMode === 'POUPAR' ? 0.35 : 0) +
+      fuelSavePaceDelta +
+      lowFuelCrunchDelta;
 
     // Lap 1 or post-Red-Flag standing restart reaction (1.3 + interactive lights-out reaction)
     let lap1Delta = 0;
@@ -1395,13 +1405,9 @@ export function simulateSingleLap(params: {
     const carBonus = (effCarRating - 75) * 0.068;
     const compOffset = getCompoundPaceOffset(c.compound, newWeather);
 
-    // Track specialization by R&D branches (2.5) + individual driver-circuit affinity
-    let trackSpecBonus = 0;
+    // Track specialization by component-level car profile vs circuit demands (negative paceDeltaSec = faster)
     const baseCarRating = team?.carRating ?? effCarRating;
-    if (circuit.trackType === 'Downforce') trackSpecBonus = (effAero - baseCarRating) * 0.025;
-    else if (circuit.trackType === 'Alta Velocidade') trackSpecBonus = (effMotor - baseCarRating) * 0.025;
-    else if (circuit.trackType === 'Rua') trackSpecBonus = ((effAero + effChassi) / 2 - baseCarRating) * 0.025;
-    else trackSpecBonus = (effChassi - baseCarRating) * 0.025;
+    const trackSpecBonus = carCircuit ? -carCircuit.paceDeltaSec : 0;
 
     const circuitAffinityBonus = c.isPlayer
       ? 0
@@ -1738,11 +1744,18 @@ export function simulateSingleLap(params: {
     if (!c.isPlayer && aiAgg >= 86) wear *= 1.05; // heavy-braking aggressive drivers work tyres slightly harder
     if (playerSetup) wear *= setupWearMult;
     if (playerState.activeRegulation) wear *= playerState.activeRegulation.wearMult;
+    if (carCircuit) wear *= carCircuit.tyreWearMult;
     wear *= thermal.thermalWearMult * damageEffects.wearMult;
+    if (c.isPlayer && playerFuelSave) wear *= 0.94;
     if (newFlag === 'SC' || newFlag === 'VSC') wear *= 0.35;
     c.tyreHealth = Math.max(features.isKart ? 18 : 0, Number((c.tyreHealth - wear).toFixed(1)));
     if (newFlag !== 'VERMELHA') {
-      c.fuelKg = Math.max(2, Number((c.fuelKg - 100 / Math.max(8, totalLaps + 1)).toFixed(1)));
+      const baseFuelBurn = 100 / Math.max(8, totalLaps + 1);
+      const paceFuelMult = paceMode === 'ATACAR' ? 1.16 : paceMode === 'POUPAR' ? 0.88 : 1.0;
+      const liftCoastMult = c.isPlayer && playerFuelSave ? 0.66 : 1.0;
+      const flagFuelMult = newFlag === 'SC' || newFlag === 'VSC' ? 0.55 : 1.0;
+      const fuelBurn = baseFuelBurn * paceFuelMult * liftCoastMult * flagFuelMult;
+      c.fuelKg = Math.max(2, Number((c.fuelKg - fuelBurn).toFixed(1)));
     }
     const ersHarvestGain = Math.max(
       2,
@@ -2006,8 +2019,8 @@ export function simulateSingleLap(params: {
     }
   }
 
-  // Non-blocking Engineer Radio with personality (strictly gated by tier + real telemetry)
-  if (playerCar) {
+  // Non-blocking Engineer Radio with personality (skipped when contextual teamRadio engine handles it)
+  if (playerCar && !suppressLegacyRadio) {
     const teamRel = playerState.player.stats.relacaoEquipe ?? 60;
     const engName = getPlayerTeam(playerState).staff[0]?.name ?? 'Engenheiro';
     const standings = getDriverStandings(playerState);

@@ -73,6 +73,28 @@ import {
 import { PodiumCeremony } from './PodiumCeremony';
 import { PressConferenceModal, type PressDeltas } from './PressConferenceModal';
 import { TeamBadge } from './TeamBadge';
+import {
+  classifyFeedLine,
+  type FeedFilter,
+  type LapTimesRecord,
+  type MobileBroadcastTab,
+  type PitLogEntry,
+  type RaceFeedEntry,
+  type TowerMode,
+} from './raceBroadcast/BroadcastTypes';
+import { TimingTower } from './raceBroadcast/TimingTower';
+import { LiveTrackMap } from './raceBroadcast/LiveTrackMap';
+import { PaceAndPositionCharts } from './raceBroadcast/PaceAndPositionCharts';
+import { RaceFeedAndPits } from './raceBroadcast/RaceFeedAndPits';
+import { TeamRadioPanel } from './raceBroadcast/TeamRadioPanel';
+import {
+  buildDriverCommandExchange,
+  createRadioMemory,
+  evaluateContextualEngineerRadio,
+  type RadioCommandId,
+  type RadioMemoryState,
+  type StrategyPlanCode,
+} from '../engine/teamRadio';
 
 interface RaceWeekendViewProps {
   state: CareerState;
@@ -212,6 +234,16 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
   const [speed, setSpeed] = useState<1 | 2 | 4>(initialSpeed);
   const [ticker, setTicker] = useState<string[]>([`Bem-vindo ao ${circuit.gpName} em ${circuit.name}!`]);
   const [lapHistory, setLapHistory] = useState<{ lap: number; positions: Record<string, number> }[]>([]);
+  const [lapTimesHistory, setLapTimesHistory] = useState<LapTimesRecord[]>([]);
+  const [pitLog, setPitLog] = useState<PitLogEntry[]>([]);
+  const [feedEvents, setFeedEvents] = useState<RaceFeedEntry[]>([]);
+  const [towerMode, setTowerMode] = useState<TowerMode>('GAP');
+  const [mobileBroadcastTab, setMobileBroadcastTab] = useState<MobileBroadcastTab>('LIVE');
+  const [feedFilter, setFeedFilter] = useState<FeedFilter>('ALL');
+  const [selectedDriverId, setSelectedDriverId] = useState<string | null>(null);
+  const [fuelSave, setFuelSave] = useState(false);
+  const [strategyPlan, setStrategyPlan] = useState<StrategyPlanCode>('A');
+  const radioMemoryRef = useRef<RadioMemoryState>(createRadioMemory());
   const [shakeScreen, setShakeScreen] = useState(false);
 
   // Contextual 1-sentence skippable hints
@@ -722,6 +754,14 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
       setErsMode('NEUTRO');
       setQueuedPit(null);
       setLapHistory([]);
+      setLapTimesHistory([]);
+      setPitLog([]);
+      setFeedEvents([]);
+      setSelectedDriverId(initialGrid.find((c) => c.isPlayer)?.driverId ?? null);
+      setMobileBroadcastTab('LIVE');
+      setFuelSave(false);
+      setStrategyPlan('A');
+      radioMemoryRef.current = createRadioMemory();
       setPlayerRecentLaps([]);
       setStintStartLap({});
       setPitStopTimes([]);
@@ -732,11 +772,11 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
       setLap(0);
       setStartReactionDeltaSec(reactionDeltaSec);
       setReactionBanner('');
-      setTicker([
-        asSprint
-          ? `LARGADA DA SPRINT (${sprintTotalLaps} voltas · isolada da prova principal)! ${bannerText}`
-          : `LUZES APAGADAS! Começa o ${circuit.gpName}! ${bannerText}`,
-      ]);
+      const startLine = asSprint
+        ? `LARGADA DA SPRINT (${sprintTotalLaps} voltas · isolada da prova principal)! ${bannerText}`
+        : `LUZES APAGADAS! Começa o ${circuit.gpName}! ${bannerText}`;
+      setTicker([startLine]);
+      setFeedEvents([classifyFeedLine(startLine, 0, team.primaryColor)]);
       setStage('RACE');
       setAutoPlaying(true);
     },
@@ -875,6 +915,8 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
       flag,
       playerPace: paceMode,
       playerErsMode: ersMode,
+      playerFuelSave: fuelSave,
+      suppressLegacyRadio: true,
       playerTeam: team,
       playerState: state,
       pendingPitCompound: queuedPit?.compound ?? null,
@@ -913,15 +955,32 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
       soundFX.vibrate([70, 35, 70]);
     }
 
-    // Track stint start laps for every car entering pit this lap
-    const pittedIds = res.cars.filter((c) => c.inPit).map((c) => c.driverId);
-    if (pittedIds.length > 0) {
+    // Track stint start laps & pit stop history for every car entering pit this lap
+    const prevByDriver = new Map(cars.map((prevCar) => [prevCar.driverId, prevCar]));
+    const pittedCars = res.cars.filter((c) => c.inPit);
+    if (pittedCars.length > 0) {
       setStintStartLap((prev) => {
         const next = { ...prev };
-        pittedIds.forEach((id) => {
-          next[id] = nextLap;
+        pittedCars.forEach((pc) => {
+          next[pc.driverId] = nextLap;
         });
         return next;
+      });
+      setPitLog((prev) => {
+        const added: PitLogEntry[] = pittedCars.map((pc) => ({
+          id: `${nextLap}-${pc.driverId}-${pc.pitStops}`,
+          lap: nextLap,
+          driverId: pc.driverId,
+          abbr: pc.abbr,
+          surname: pc.surname,
+          teamColor: pc.teamColor,
+          fromCompound: prevByDriver.get(pc.driverId)?.compound,
+          toCompound: pc.compound,
+          pitCount: pc.pitStops,
+          callLabel: pc.isPlayer ? 'Pit do Piloto' : pc.lastStrategyCall,
+          isPlayer: pc.isPlayer,
+        }));
+        return [...added, ...prev].slice(0, 60);
       });
     }
 
@@ -968,14 +1027,73 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
     }
 
     const posRecord: Record<string, number> = {};
+    const timesRecord: Record<string, number> = {};
     res.cars.forEach((c) => {
       posRecord[c.driverId] = c.position;
+      if (!c.dnf && c.lastLapSec > 0 && c.lastLapSec < 300) {
+        timesRecord[c.driverId] = c.lastLapSec;
+      }
     });
     const nextHistory = [...lapHistory, { lap: nextLap, positions: posRecord }];
     setLapHistory(nextHistory);
+    setLapTimesHistory((prev) => [...prev.slice(-64), { lap: nextLap, times: timesRecord }]);
 
     if (res.eventsLog.length > 0) {
-      setTicker((prev) => [...res.eventsLog.reverse(), ...prev].slice(0, 24));
+      const reversed = [...res.eventsLog].reverse();
+      setTicker((prev) => [...reversed, ...prev].slice(0, 24));
+      setFeedEvents((prev) => [
+        ...reversed.map((line) => classifyFeedLine(line, nextLap, team.primaryColor)),
+        ...prev,
+      ].slice(0, 60));
+    }
+
+    // Contextual non-repetitive engineer radio evaluated from real live telemetry
+    if (pCar) {
+      const engName = team.staff[0]?.name ?? 'Engenheiro';
+      const radioEval = evaluateContextualEngineerRadio({
+        lap: nextLap,
+        totalLaps,
+        playerCar: pCar,
+        cars: res.cars,
+        prevWeather: weather,
+        newWeather: res.newWeather,
+        prevFlag: flag,
+        newFlag: res.newFlag,
+        forecast: isRunningSprint ? undefined : forecast,
+        circuit,
+        engineerName: engName,
+        hasPitStop: tierFeat.hasPitStop,
+        hasErs: tierFeat.hasErs,
+        isKart: tierFeat.isKart,
+        isSprint: isRunningSprint,
+        fuelSave,
+        paceMode,
+        ersMode,
+        strategyPlan,
+        rivalId: state.rival?.driverId ?? null,
+        stintAge: Math.max(0, nextLap - (stintStartLap[pCar.driverId] ?? 0)),
+        memory: radioMemoryRef.current,
+        rng: rngRef.current,
+      });
+      if (radioEval) {
+        radioMemoryRef.current = radioEval.updatedMemory;
+        const msg = radioEval.message;
+        if (msg.urgency === 'high') soundFX.radioStatic();
+        setFeedEvents((prev) => [
+          {
+            id: msg.id,
+            lap: msg.lap,
+            kind: 'RADIO' as const,
+            sender: msg.senderName,
+            speaker: 'ENGENHEIRO' as const,
+            urgency: msg.urgency,
+            text: msg.text,
+            teamColor: team.primaryColor,
+          },
+          ...prev,
+        ].slice(0, 60));
+        setTicker((prev) => [`📻 ${msg.senderName}: "${msg.text}"`, ...prev].slice(0, 24));
+      }
     }
 
     if (nextLap === totalLaps) {
@@ -1114,6 +1232,12 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
     startReactionDeltaSec,
     trackRubber,
     finalResult,
+    fuelSave,
+    strategyPlan,
+    stintStartLap,
+    tierFeat.hasErs,
+    tierFeat.hasPitStop,
+    tierFeat.isKart,
   ]);
 
   // Autoplay interval (runs lap 1 shortly after lights out, then every delay)
@@ -1630,6 +1754,85 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
     return ahead;
   }, [cars, isRunningSprint, lap, stage, state.player.isTeamOwner, state.player.role, swapOrderUsed, totalLaps]);
 
+  const handleRadioCommand = (command: RadioCommandId) => {
+    const pCar = cars.find((c) => c.isPlayer);
+    if (!pCar || pCar.dnf || lap >= totalLaps) return;
+
+    let nextFuelSave = fuelSave;
+    let nextPlan = strategyPlan;
+
+    if (command === 'PUSH') {
+      setPaceMode('ATACAR');
+      setFuelSave(false);
+      nextFuelSave = false;
+    } else if (command === 'SAVE_TYRES') {
+      setPaceMode('POUPAR');
+    } else if (command === 'SAVE_FUEL') {
+      nextFuelSave = !fuelSave;
+      setFuelSave(nextFuelSave);
+    } else if (command === 'CYCLE_PLAN') {
+      nextPlan = strategyPlan === 'A' ? 'B' : strategyPlan === 'B' ? 'C' : 'A';
+      setStrategyPlan(nextPlan);
+    } else if (command === 'ERS_SAVE' && tierFeat.hasErs) {
+      setErsMode('COLHER');
+    } else if (command === 'ERS_ATTACK' && tierFeat.hasErs && pCar.ersPercent > 0) {
+      setErsMode('ATACAR');
+    } else if (command === 'BOX_NOW' && tierFeat.hasPitStop) {
+      wasAutoBeforeModalRef.current = autoPlaying;
+      setAutoPlaying(false);
+      setShowPitModal(true);
+    }
+
+    const engName = team.staff[0]?.name ?? 'Engenheiro';
+    const exchange = buildDriverCommandExchange({
+      command,
+      lap,
+      totalLaps,
+      playerCar: pCar,
+      cars,
+      engineerName: engName,
+      flag,
+      weather,
+      forecast: isRunningSprint ? undefined : forecast,
+      hasPitStop: tierFeat.hasPitStop,
+      hasErs: tierFeat.hasErs,
+      isKart: tierFeat.isKart,
+      nextFuelSave,
+      nextStrategyPlan: nextPlan,
+      stintAge: Math.max(0, lap - (stintStartLap[pCar.driverId] ?? 0)),
+    });
+
+    soundFX.radioStatic();
+    setFeedEvents((prev) => [
+      {
+        id: exchange.engineerReply.id,
+        lap: exchange.engineerReply.lap,
+        kind: 'RADIO' as const,
+        sender: exchange.engineerReply.senderName,
+        speaker: 'ENGENHEIRO' as const,
+        urgency: exchange.engineerReply.urgency,
+        text: exchange.engineerReply.text,
+        teamColor: team.primaryColor,
+      },
+      {
+        id: exchange.pilotMessage.id,
+        lap: exchange.pilotMessage.lap,
+        kind: 'RADIO' as const,
+        sender: exchange.pilotMessage.senderName,
+        speaker: 'PILOTO' as const,
+        urgency: 'low' as const,
+        text: exchange.pilotMessage.text,
+        teamColor: team.primaryColor,
+      },
+      ...prev,
+    ].slice(0, 60));
+    setTicker((prev) => [
+      `📻 ${exchange.engineerReply.senderName}: "${exchange.engineerReply.text}"`,
+      `🎙️ ${exchange.pilotMessage.senderName}: "${exchange.pilotMessage.text}"`,
+      ...prev,
+    ].slice(0, 24));
+  };
+
   const handleOrderSwap = () => {
     const mate = canOrderSwap;
     if (!mate) return;
@@ -1743,16 +1946,16 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
             </div>
             {stage === 'RACE' && (
               <>
-                <div className="px-3 py-1.5 rounded-full bg-white/[0.05] border border-white/10 font-mono-num font-bold">
-                  VOLTA {lap}/{totalLaps}
+                <div className="px-3 py-1.5 rounded-lg bg-white/[0.06] border border-white/10 font-mono-num font-bold whitespace-nowrap">
+                  V{lap}/{totalLaps}
                 </div>
                 <div
-                  className={`px-3 py-1.5 rounded-full font-semibold ${
+                  className={`px-3 py-1.5 rounded-lg font-display text-sm font-bold tracking-wide whitespace-nowrap ${
                     flag === 'VERDE'
                       ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
                       : flag === 'VERMELHA'
-                        ? 'bg-red-600/25 text-red-300 border border-red-500/50'
-                        : 'bg-white/[0.08] text-white border border-white/20'
+                        ? 'bg-red-600/25 text-red-200 border border-red-500/50'
+                        : 'bg-amber-500/20 text-amber-200 border border-amber-400/45'
                   }`}
                 >
                   {flag === 'SC' ? 'SAFETY CAR' : flag === 'VSC' ? 'VSC' : `BANDEIRA ${flag}`}
@@ -2296,499 +2499,458 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
           </div>
         )}
 
-        {/* ==================== 5. LIVE ANIMATED RACE ==================== */}
-        {stage === 'RACE' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 pb-36 lg:pb-0">
-            {/* Timing Tower (order-2 on mobile, left on desktop) */}
-            <div className="order-2 lg:order-1 lg:col-span-5 apex-card p-4 flex flex-col max-h-[640px]">
-              <div className="flex items-center justify-between mb-3 px-1">
-                <span className="text-xs text-slate-400 font-medium">
-                  Classificação Ao Vivo
-                </span>
-                <span className="text-xs font-mono-num text-slate-300">Volta {lap}/{totalLaps}</span>
-              </div>
+        {/* ==================== 5. LIVE BROADCAST RACE ==================== */}
+        {stage === 'RACE' && (() => {
+          const effectiveFeed: RaceFeedEntry[] =
+            feedEvents.length > 0
+              ? feedEvents
+              : ticker.map((line, idx) => classifyFeedLine(line, Math.max(0, lap - idx), team.primaryColor));
+          const latestRadioOrFlag = effectiveFeed.find(
+            (e) => e.kind === 'RADIO' || e.kind === 'FLAG' || e.kind === 'INCIDENT'
+          ) ?? effectiveFeed[0];
 
-              <div className="divide-y divide-white/[0.06] overflow-y-auto pr-1 flex-1">
-                {cars.map((c) => {
-                  const comp = COMPOUND_META[c.compound];
-                  const isFastest = c.driverId === fastestLapCarId && !c.dnf;
-                  return (
-                    <div
-                      key={c.driverId}
-                      className={`flex items-center justify-between gap-2 px-2.5 py-2 transition-colors ${
-                        c.isPlayer ? 'bg-white/[0.1] rounded-lg' : ''
-                      } ${c.dnf ? 'opacity-45' : ''}`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-mono-num text-sm font-bold w-6 text-slate-300 shrink-0">
-                          {c.position}
-                        </span>
-                        <span className="w-1 h-5 rounded-full shrink-0" style={{ backgroundColor: c.teamColor }} />
-                        <span className="text-sm font-semibold text-white truncate w-16 sm:w-20">
-                          {c.abbr}
-                        </span>
-                        {c.posDelta > 0 && <span className="text-emerald-400 text-xs font-mono-num">▲{c.posDelta}</span>}
-                        {c.posDelta < 0 && <span className="text-red-400 text-xs font-mono-num">▼{Math.abs(c.posDelta)}</span>}
-                        {tierFeat.hasDrs && c.drsActive && (
-                          <span className="text-xs font-bold text-emerald-300 bg-emerald-500/20 px-1.5 py-0.5 rounded-full">
-                            DRS
-                          </span>
-                        )}
-                        {tierFeat.hasPitStop && c.inPit && (
-                          <span className="text-xs font-bold text-white bg-white/[0.08] px-1.5 py-0.5 rounded-full">
-                            PIT
-                          </span>
-                        )}
-                        {isFastest && (
-                          <span className="text-xs font-bold text-white bg-white/[0.08] px-1.5 py-0.5 rounded-full">
-                            VR
-                          </span>
-                        )}
-                      </div>
+          const pIdx = cars.findIndex((c) => c.isPlayer);
+          const carAhead = pIdx > 0 ? cars[pIdx - 1] : null;
+          const carBehind = pIdx >= 0 && pIdx < cars.length - 1 ? cars[pIdx + 1] : null;
+          const gapAhead =
+            carAhead && !carAhead.dnf && playerCar
+              ? `${Math.max(0, playerCar.totalTimeSec - carAhead.totalTimeSec).toFixed(2)}s`
+              : 'LÍDER';
+          const gapBehind =
+            carBehind && !carBehind.dnf && playerCar
+              ? `+${Math.max(0, carBehind.totalTimeSec - playerCar.totalTimeSec).toFixed(2)}s`
+              : '—';
+          const stintOf = (dId: string) => Math.max(0, lap - (stintStartLap[dId] ?? 0));
+          const estPitLoss = flag === 'SC' || flag === 'VSC' ? 11.0 : 21.0;
+          const projectedPos = playerCar
+            ? cars.filter((c) => !c.dnf && !c.isPlayer && c.totalTimeSec < playerCar.totalTimeSec + estPitLoss).length + 1
+            : 1;
+          const last3 = playerRecentLaps.slice(-3);
+          const lastLapSec = last3[last3.length - 1];
+          const bestLapSec = playerCar && playerCar.bestLapSec < 900 ? playerCar.bestLapSec : undefined;
 
-                      <div className="flex items-center gap-2.5 shrink-0">
-                        {!c.dnf ? (
-                          <>
-                            <span className="font-mono-num text-sm text-slate-200 w-16 text-right">
-                              {formatGapToLeader(c)}
-                            </span>
-                            <div className="flex items-center gap-1.5">
-                              <span
-                                className="w-5 h-5 rounded-full border-2 flex items-center justify-center text-xs font-bold text-black"
-                                style={{ borderColor: comp.color, backgroundColor: comp.color }}
-                                title={comp.label}
-                              >
-                                {comp.short}
-                              </span>
-                              <div className="w-9 h-1.5 rounded-full bg-white/10 overflow-hidden">
-                                <div
-                                  className="h-full rounded-full"
-                                  style={{
-                                    width: `${c.tyreHealth}%`,
-                                    backgroundColor:
-                                      c.tyreHealth > 50 ? '#10B981' : c.tyreHealth > 25 ? '#FFFFFF' : '#EF4444',
-                                  }}
-                                />
-                              </div>
-                            </div>
-                          </>
-                        ) : (
-                          <span className="text-xs text-red-400 font-semibold">ABANDONO</span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Track Map + Controls + Ticker (order-1 on mobile, right on desktop) */}
-            <div className="order-1 lg:order-2 lg:col-span-7 flex flex-col gap-4">
-              {/* Always-Visible Live Decision Telemetry Strip */}
-              {playerCar && !playerCar.dnf && (() => {
-                const pIdx = cars.findIndex((c) => c.isPlayer);
-                const carAhead = pIdx > 0 ? cars[pIdx - 1] : null;
-                const carBehind = pIdx >= 0 && pIdx < cars.length - 1 ? cars[pIdx + 1] : null;
-                const gapAhead =
-                  carAhead && !carAhead.dnf
-                    ? `${Math.max(0, playerCar.totalTimeSec - carAhead.totalTimeSec).toFixed(1)}s`
-                    : 'LÍDER';
-                const gapBehind =
-                  carBehind && !carBehind.dnf
-                    ? `+${Math.max(0, carBehind.totalTimeSec - playerCar.totalTimeSec).toFixed(1)}s`
-                    : '—';
-                const stintOf = (dId: string) => Math.max(0, lap - (stintStartLap[dId] ?? 0));
-                const estPitLoss = flag === 'SC' || flag === 'VSC' ? 11.0 : 21.0;
-                const projectedPos =
-                  cars.filter((c) => !c.dnf && !c.isPlayer && c.totalTimeSec < playerCar.totalTimeSec + estPitLoss)
-                    .length + 1;
-                const last3 = playerRecentLaps.slice(-3);
-                const lastLap = last3[last3.length - 1];
-                const avg3 = last3.length > 0 ? last3.reduce((s, v) => s + v, 0) / last3.length : 0;
-
-                return (
-                  <div className="apex-card p-3 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    <div>
-                      <div className="text-xs text-slate-400 font-semibold">Frente / Trás</div>
-                      <div className="text-sm font-mono-num font-bold text-white mt-0.5">
-                        {gapAhead} <span className="text-slate-500">/</span> {gapBehind}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-xs text-slate-400 font-semibold">Stint rivais</div>
-                      <div className="text-sm font-mono-num text-slate-200 mt-0.5 truncate">
-                        {carAhead && !carAhead.dnf
-                          ? `▲ ${stintOf(carAhead.driverId)}v ${COMPOUND_META[carAhead.compound].short}`
-                          : '▲ —'}{' '}
-                        <span className="text-slate-500">·</span>{' '}
-                        {carBehind && !carBehind.dnf
-                          ? `▼ ${stintOf(carBehind.driverId)}v ${COMPOUND_META[carBehind.compound].short}`
-                          : '▼ —'}
-                      </div>
-                    </div>
-                    {tierFeat.hasPitStop && (
-                      <div>
-                        <div className="text-xs text-slate-400 font-semibold">Se parar agora</div>
-                        <div
-                          className={`text-sm font-mono-num font-bold mt-0.5 ${
-                            projectedPos <= playerCar.position
-                              ? 'text-emerald-400'
-                              : projectedPos >= playerCar.position + 5
-                                ? 'text-red-400'
-                                : 'text-white'
-                          }`}
-                        >
-                          Volta em P{projectedPos}
-                        </div>
-                      </div>
-                    )}
-                    <div>
-                      <div className="text-xs text-slate-400 font-semibold">Última / Média 3V</div>
-                      <div className="text-sm font-mono-num text-white mt-0.5 truncate">
-                        {lastLap ? formatLapTime(lastLap) : '—'}{' '}
-                        <span className="text-slate-400 text-xs">{avg3 ? `(${formatLapTime(avg3)})` : ''}</span>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* Immediate Player DNF Action Banner */}
-              {showPlayerDnfChoice && playerCar?.dnf && lap < totalLaps && (
-                <div className="apex-scale-in p-4 rounded-xl bg-red-600/15 border border-red-500/40 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-bold text-white">
-                      Abandono na volta {playerCar.dnfLap ?? lap} ({playerCar.dnfReason ?? 'falha mecânica'})
-                    </div>
-                    <p className="text-xs text-slate-300 mt-0.5">
-                      Você pode encerrar agora e ver o resultado ou assistir ao restante da prova.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+          const desktopControls = (
+            <div className="hidden lg:flex px-3.5 pb-3.5 pt-2.5 border-t border-white/[0.08] flex-col gap-2.5 bg-[#0B0E14]">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-1.5">
+                  {(
+                    [
+                      ['ATACAR', 'Atacar (1)', 'bg-red-600 text-white'],
+                      ['NORMAL', 'Normal (2)', 'bg-white text-[#08090C]'],
+                      ['POUPAR', 'Poupar (3)', 'bg-emerald-600 text-white'],
+                    ] as const
+                  ).map(([mode, label, activeCls]) => (
                     <button
+                      key={mode}
                       type="button"
-                      onClick={() => {
-                        setShowPlayerDnfChoice(false);
-                        handleSkipRace();
-                      }}
-                      className="flex-1 sm:flex-initial min-h-[44px] px-4 rounded-lg bg-[#E10600] hover:bg-[#ff1c14] text-white text-xs font-bold cursor-pointer"
+                      disabled={Boolean(playerCar?.dnf) || lap >= totalLaps}
+                      onClick={() => setPaceMode(mode)}
+                      className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold transition-all active:scale-[0.97] disabled:opacity-40 cursor-pointer whitespace-nowrap ${
+                        paceMode === mode ? activeCls : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                      }`}
                     >
-                      Ver resultado final
+                      {label}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowPlayerDnfChoice(false);
-                        setAutoPlaying(true);
-                      }}
-                      className="flex-1 sm:flex-initial min-h-[44px] px-4 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-semibold cursor-pointer"
-                    >
-                      Assistir restante da prova
-                    </button>
-                  </div>
+                  ))}
                 </div>
-              )}
 
-              {/* Top-down SVG Track Canvas */}
-              <div className="apex-card p-4 sm:p-5 relative overflow-hidden">
-                {weather !== 'SECO' && (
-                  <div className="absolute inset-0 pointer-events-none opacity-25 bg-[repeating-linear-gradient(115deg,transparent,transparent_12px,rgba(255,255,255,0.14)_13px,transparent_14px)]" />
-                )}
-
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-slate-300 font-medium">Mapa da Pista ao Vivo</span>
-                    {!autoPlaying && (
-                      <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-white/[0.08] text-white">
-                        PAUSADO
-                      </span>
-                    )}
-                  </div>
-                  {playerCar && (
-                    <div className="flex flex-wrap items-center gap-3 text-sm font-mono-num">
-                      <span className={playerCar.tyreHealth < 30 ? 'text-red-400 font-bold' : ''}>
-                        Pneu: {Math.round(playerCar.tyreHealth)}%
-                      </span>
-                      {typeof playerCar.tyreTempC === 'number' && (() => {
-                        const range = getIdealTyreTempRange(playerCar.compound, tierFeat.isKart);
-                        const over = playerCar.tyreTempC > range.max;
-                        const cold = playerCar.tyreTempC < range.min - 2;
-                        return (
-                          <span className={over ? 'text-red-400 font-bold' : cold ? 'text-slate-400' : 'text-slate-200'}>
-                            {Math.round(playerCar.tyreTempC)}°C
-                          </span>
-                        );
-                      })()}
-                      <span className="text-slate-300">Pista: {Math.round(trackRubber)}%</span>
-                      {playerCar.inSlipstream && (
-                        <span className="text-emerald-400 font-semibold">Vácuo</span>
-                      )}
-                      {(playerCar.carDamagePct ?? 0) > 0 && (
-                        <span className="text-red-400 font-semibold">
-                          {formatDamageAreaLabel(playerCar.damageArea)}: {playerCar.carDamagePct}%
-                        </span>
-                      )}
-                      {playerCar.mechanicalIssueLabel && (
-                        <span className="text-red-400 font-semibold">
-                          {playerCar.mechanicalIssueLabel}
-                        </span>
-                      )}
-                      {tierFeat.hasErs && (
-                        <span className="flex items-center gap-1.5">
-                          <BatteryCharging className="w-4 h-4 text-slate-200" />
-                          <span>ERS: {Math.round(playerCar.ersPercent)}%</span>
-                          <span className="w-14 h-2 rounded-full bg-white/10 overflow-hidden inline-block">
-                            <span
-                              className="block h-full rounded-full transition-all duration-200"
-                              style={{
-                                width: `${playerCar.ersPercent}%`,
-                                backgroundColor:
-                                  playerCar.ersPercent > 40 ? team.primaryColor : playerCar.ersPercent > 15 ? '#FFFFFF' : '#EF4444',
-                              }}
-                            />
-                          </span>
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-                {tierFeat.hasErs && shouldShowHint('ers') && (
-                  <div className="mb-2 px-3 py-1.5 rounded-lg bg-white/[0.08] border border-white/20 flex items-center justify-between gap-2 text-xs text-slate-200">
-                    <span>ERS recarrega em Colher e dá +0,18s/volta em Atacar até zerar a bateria.</span>
-                    <button
-                      type="button"
-                      onClick={() => dismissHint('ers')}
-                      className="shrink-0 font-bold underline cursor-pointer"
-                    >
-                      Ok
-                    </button>
-                  </div>
-                )}
-                {!isRunningSprint && (
-                  <div className="mb-2 px-3 py-1.5 rounded-lg bg-white/[0.03] border border-white/10 text-xs text-slate-300 flex items-center gap-2">
-                    <CloudRain className="w-3.5 h-3.5 text-slate-200 shrink-0" />
-                    <span className="truncate">{forecast.headline}</span>
-                  </div>
-                )}
-
-                <svg viewBox="0 0 400 245" className="w-full h-[210px] sm:h-[290px]">
-                  <path
-                    d={circuit.svgPath}
-                    fill="none"
-                    stroke="rgba(255,255,255,0.12)"
-                    strokeWidth="16"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                  <path
-                    d={circuit.svgPath}
-                    fill="none"
-                    stroke="#1D202A"
-                    strokeWidth="11"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                  <path
-                    d={circuit.svgPath}
-                    fill="none"
-                    stroke="rgba(255,255,255,0.15)"
-                    strokeWidth="1.5"
-                    strokeDasharray="6 6"
-                  />
-
-                  {carDots.map((dot) => {
-                    if (!dot) return null;
-                    const { car, x, y } = dot;
-                    return (
-                      <g
-                        key={car.driverId}
-                        ref={(el) => {
-                          dotRefs.current[car.driverId] = el;
-                        }}
-                        transform={`translate(${x}, ${y})`}
-                      >
-                        {car.isPlayer && (
-                          <circle r="11" fill={car.teamColor} fillOpacity="0.28" />
-                        )}
-                        <circle
-                          r={car.isPlayer ? 6.5 : 4.5}
-                          fill={car.teamColor}
-                          stroke={car.isPlayer ? '#FFFFFF' : '#08090C'}
-                          strokeWidth={car.isPlayer ? 2 : 1.2}
-                        />
-                        {car.isPlayer && (
-                          <text
-                            y="-11"
-                            textAnchor="middle"
-                            fill="#FFFFFF"
-                            fontSize="11"
-                            fontWeight="800"
-                            fontFamily="Barlow Condensed"
-                          >
-                            VOCÊ P{car.position}
-                          </text>
-                        )}
-                      </g>
-                    );
-                  })}
-                </svg>
-
-                {/* Desktop Pace, ERS & Pit Controls */}
-                <div className="hidden lg:flex mt-3 pt-3 border-t border-white/10 flex-col gap-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-1.5">
-                      {(
-                        [
-                          ['ATACAR', 'Atacar (1)', 'bg-red-600'],
-                          ['NORMAL', 'Normal (2)', 'bg-white text-black'],
-                          ['POUPAR', 'Poupar (3)', 'bg-emerald-600'],
-                        ] as const
-                      ).map(([mode, label, activeCls]) => (
+                {tierFeat.hasErs && (
+                  <div className="flex items-center gap-1 bg-white/[0.03] border border-white/10 p-1 rounded-lg">
+                    <span className="text-xs font-semibold text-slate-300 px-2 flex items-center gap-1 whitespace-nowrap">
+                      <BatteryCharging className="w-3.5 h-3.5" />
+                      ERS
+                    </span>
+                    {(
+                      [
+                        ['COLHER', 'Colher', 'bg-emerald-600 text-white'],
+                        ['NEUTRO', 'Neutro', 'bg-white text-[#08090C]'],
+                        ['ATACAR', 'Atacar', 'bg-[var(--team-accent)] text-white'],
+                      ] as const
+                    ).map(([mode, label, activeCls]) => {
+                      const emptyBlock = mode === 'ATACAR' && (playerCar?.ersPercent ?? 0) <= 0;
+                      return (
                         <button
                           key={mode}
                           type="button"
-                          disabled={Boolean(playerCar?.dnf) || lap >= totalLaps}
-                          onClick={() => setPaceMode(mode)}
-                          className={`min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-semibold transition-all active:scale-[0.97] disabled:opacity-40 cursor-pointer ${
-                            paceMode === mode ? activeCls : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                          disabled={Boolean(playerCar?.dnf) || lap >= totalLaps || emptyBlock}
+                          onClick={() => setErsMode(mode)}
+                          className={`min-h-[34px] px-2.5 rounded-md text-xs font-semibold active:scale-[0.97] disabled:opacity-40 cursor-pointer whitespace-nowrap ${
+                            ersMode === mode ? activeCls : 'text-slate-300 hover:bg-white/10'
                           }`}
                         >
                           {label}
                         </button>
-                      ))}
-                    </div>
-
-                    {/* Separate 3-state ERS Control (F1 only) */}
-                    {tierFeat.hasErs && (
-                      <div className="flex items-center gap-1.5 bg-white/[0.03] border border-white/10 p-1 rounded-lg">
-                        <span className="text-xs font-bold text-slate-200 px-2 flex items-center gap-1">
-                          <BatteryCharging className="w-3.5 h-3.5" />
-                          ERS
-                        </span>
-                        {(
-                          [
-                            ['COLHER', 'Colher', 'bg-emerald-600 text-white'],
-                            ['NEUTRO', 'Neutro', 'bg-white text-black'],
-                            ['ATACAR', 'Atacar', 'bg-[var(--team-accent)] text-black'],
-                          ] as const
-                        ).map(([mode, label, activeCls]) => {
-                          const emptyBlock = mode === 'ATACAR' && (playerCar?.ersPercent ?? 0) <= 0;
-                          return (
-                            <button
-                              key={mode}
-                              type="button"
-                              disabled={Boolean(playerCar?.dnf) || lap >= totalLaps || emptyBlock}
-                              onClick={() => setErsMode(mode)}
-                              className={`min-h-[40px] px-3 rounded-lg text-xs font-bold active:scale-[0.97] disabled:opacity-40 cursor-pointer ${
-                                ersMode === mode ? activeCls : 'text-slate-300 hover:bg-white/10'
-                              }`}
-                            >
-                              {label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
+                      );
+                    })}
                   </div>
-
-                  <div className="flex flex-wrap items-center justify-end gap-2">
-                    {canOrderSwap && (
-                      <button
-                        type="button"
-                        onClick={handleOrderSwap}
-                        className="min-h-[40px] px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.08] border border-white/20 text-white text-xs font-bold active:scale-[0.97] cursor-pointer"
-                      >
-                        Ordenar Troca ({canOrderSwap.surname})
-                      </button>
-                    )}
-                    {tierFeat.hasPitStop && (
-                      <button
-                        type="button"
-                        disabled={Boolean(playerCar?.dnf) || lap >= totalLaps}
-                        onClick={() => {
-                          wasAutoBeforeModalRef.current = autoPlaying;
-                          setAutoPlaying(false);
-                          setShowPitModal(true);
-                        }}
-                        className="min-h-[44px] px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 active:scale-[0.97] disabled:opacity-40 border border-white/25 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        {queuedPit ? `Pit Agendado (${queuedPit.compound})` : 'Pit Stop (P)'}
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      disabled={lap >= totalLaps}
-                      onClick={advanceLap}
-                      className="min-h-[44px] px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 active:scale-[0.97] disabled:opacity-40 text-white text-xs font-semibold cursor-pointer"
-                    >
-                      +1 Volta (Espaço)
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={lap >= totalLaps}
-                      onClick={() => setAutoPlaying((a) => !a)}
-                      className="min-h-[44px] px-4 py-2 rounded-lg text-white text-xs font-semibold flex items-center gap-1.5 active:scale-[0.97] disabled:opacity-40 cursor-pointer"
-                      style={{ backgroundColor: team.primaryColor }}
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      {autoPlaying ? 'Pausar' : 'Auto'}
-                    </button>
-
-                    <div className="flex rounded-lg bg-white/5 p-0.5 border border-white/10">
-                      {([1, 2, 4] as const).map((sp) => (
-                        <button
-                          key={sp}
-                          type="button"
-                          onClick={() => setSpeed(sp)}
-                          className={`min-w-[44px] min-h-[44px] px-2 rounded-lg text-xs font-mono-num font-bold active:scale-[0.97] cursor-pointer ${
-                            speed === sp ? 'bg-white text-black' : 'text-slate-300'
-                          }`}
-                        >
-                          {sp}x
-                        </button>
-                      ))}
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={lap >= totalLaps}
-                      onClick={handleSkipRace}
-                      className="min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 active:scale-[0.97] disabled:opacity-40 text-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                      title="Simular até a bandeirada (70% XP/RP)"
-                    >
-                      <FastForward className="w-3.5 h-3.5" />
-                      Simular
-                    </button>
-                  </div>
-                </div>
+                )}
               </div>
 
-              {/* Commentary Ticker */}
-              <div className="apex-card p-4 h-[195px] flex flex-col">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs text-slate-400 font-medium">
-                    Direção de Prova &amp; Comentários
-                  </span>
-                  <Gauge className="w-4 h-4 text-slate-400" />
-                </div>
-                <div className="flex-1 overflow-y-auto space-y-1.5 pr-1 text-sm">
-                  {ticker.map((line, idx) => (
-                    <div
-                      key={idx}
-                      className={`py-1.5 px-3 rounded-lg ${
-                        idx === 0 ? 'bg-white/[0.08] text-white font-medium' : 'text-slate-400'
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {canOrderSwap && (
+                  <button
+                    type="button"
+                    onClick={handleOrderSwap}
+                    className="min-h-[40px] px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.12] border border-white/15 text-white text-xs font-semibold active:scale-[0.97] cursor-pointer whitespace-nowrap"
+                  >
+                    Ordenar Troca ({canOrderSwap.surname})
+                  </button>
+                )}
+                {tierFeat.hasPitStop && (
+                  <button
+                    type="button"
+                    disabled={Boolean(playerCar?.dnf) || lap >= totalLaps}
+                    onClick={() => {
+                      wasAutoBeforeModalRef.current = autoPlaying;
+                      setAutoPlaying(false);
+                      setShowPitModal(true);
+                    }}
+                    className="min-h-[40px] px-3.5 rounded-lg bg-white/10 hover:bg-white/20 active:scale-[0.97] disabled:opacity-40 border border-white/20 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    {queuedPit ? `Pit Agendado (${queuedPit.compound})` : 'Pit Stop (P)'}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={lap >= totalLaps}
+                  onClick={advanceLap}
+                  className="min-h-[40px] px-3.5 rounded-lg bg-white/10 hover:bg-white/20 active:scale-[0.97] disabled:opacity-40 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  +1 Volta (Espaço)
+                </button>
+
+                <button
+                  type="button"
+                  disabled={lap >= totalLaps}
+                  onClick={() => setAutoPlaying((a) => !a)}
+                  className="min-h-[40px] px-4 rounded-lg text-white text-xs font-semibold flex items-center gap-1.5 active:scale-[0.97] disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                  style={{ backgroundColor: team.primaryColor }}
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  {autoPlaying ? 'Pausar' : 'Auto'}
+                </button>
+
+                <div className="flex rounded-lg bg-white/5 p-0.5 border border-white/10">
+                  {([1, 2, 4] as const).map((sp) => (
+                    <button
+                      key={sp}
+                      type="button"
+                      onClick={() => setSpeed(sp)}
+                      className={`min-w-[38px] min-h-[36px] px-2 rounded-md text-xs font-mono-num font-bold active:scale-[0.97] cursor-pointer ${
+                        speed === sp ? 'bg-white text-[#08090C]' : 'text-slate-300'
                       }`}
                     >
-                      {line}
-                    </div>
+                      {sp}x
+                    </button>
                   ))}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={lap >= totalLaps}
+                  onClick={handleSkipRace}
+                  className="min-h-[40px] px-3 rounded-lg bg-white/5 hover:bg-white/10 active:scale-[0.97] disabled:opacity-40 text-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  title="Simular até a bandeirada (70% XP/RP)"
+                >
+                  <FastForward className="w-3.5 h-3.5" />
+                  Simular
+                </button>
+              </div>
+            </div>
+          );
+
+          return (
+            <div className="space-y-3 pb-36 lg:pb-6">
+              {/* Mobile-first Broadcast Section Switcher */}
+              <div className="lg:hidden grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#0D1017] border border-white/[0.09]">
+                {(
+                  [
+                    ['LIVE', 'Ao Vivo'],
+                    ['TOWER', 'Tabela'],
+                    ['CHARTS', 'Ritmo'],
+                    ['FEED', 'Rádio/Box'],
+                  ] as const
+                ).map(([tabId, label]) => (
+                  <button
+                    key={tabId}
+                    type="button"
+                    onClick={() => setMobileBroadcastTab(tabId)}
+                    className={`min-h-[44px] rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                      mobileBroadcastTab === tabId
+                        ? 'bg-white text-[#08090C]'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Main Broadcast Grid */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4">
+                {/* LEFT COLUMN: Dynamic Timing Tower (Desktop always, Mobile on TOWER tab) */}
+                <div
+                  className={`${
+                    mobileBroadcastTab === 'TOWER' ? 'block' : 'hidden'
+                  } lg:block lg:col-span-5 lg:max-h-[780px]`}
+                >
+                  <TimingTower
+                    cars={cars}
+                    lap={lap}
+                    totalLaps={totalLaps}
+                    mode={towerMode}
+                    onModeChange={setTowerMode}
+                    selectedDriverId={selectedDriverId}
+                    onSelectDriver={(id) =>
+                      setSelectedDriverId((prev) => (prev === id ? playerCar?.driverId ?? null : id))
+                    }
+                    stintStartLap={stintStartLap}
+                    fastestLapCarId={fastestLapCarId}
+                    hasDrs={tierFeat.hasDrs}
+                    hasPitStop={tierFeat.hasPitStop}
+                  />
+                </div>
+
+                {/* RIGHT COLUMN: Telemetry Strip + Live Track Map + Charts + Radio/Feed */}
+                <div className="lg:col-span-7 flex flex-col gap-3 sm:gap-4">
+                  {/* Immediate Player DNF Action Banner */}
+                  {showPlayerDnfChoice && playerCar?.dnf && lap < totalLaps && (
+                    <div className="apex-scale-in p-4 rounded-xl bg-red-600/15 border border-red-500/40 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-sm font-bold text-white">
+                          Abandono na volta {playerCar.dnfLap ?? lap} ({playerCar.dnfReason ?? 'falha mecânica'})
+                        </div>
+                        <p className="text-xs text-slate-300 mt-0.5">
+                          Você pode encerrar agora e ver o resultado ou assistir ao restante da prova.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowPlayerDnfChoice(false);
+                            handleSkipRace();
+                          }}
+                          className="flex-1 sm:flex-initial min-h-[44px] px-4 rounded-lg bg-[#E10600] hover:bg-[#ff1c14] text-white text-xs font-bold cursor-pointer"
+                        >
+                          Ver resultado final
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowPlayerDnfChoice(false);
+                            setAutoPlaying(true);
+                          }}
+                          className="flex-1 sm:flex-initial min-h-[44px] px-4 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-semibold cursor-pointer"
+                        >
+                          Assistir restante da prova
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Always-visible Broadcast Telemetry Strip (Live on mobile + always on desktop) */}
+                  {playerCar && !playerCar.dnf && (
+                    <div
+                      className={`${
+                        mobileBroadcastTab === 'LIVE' ? 'grid' : 'hidden'
+                      } lg:grid bg-[#0D1017] border border-white/[0.09] rounded-xl px-3.5 py-2.5 grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-2`}
+                    >
+                      <div>
+                        <div className="text-[11px] text-slate-400 font-medium">Frente / Trás</div>
+                        <div className="text-sm font-mono-num font-bold text-white mt-0.5 whitespace-nowrap">
+                          {gapAhead} <span className="text-slate-600">/</span> {gapBehind}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-400 font-medium">Última / Melhor</div>
+                        <div className="text-sm font-mono-num font-semibold text-white mt-0.5 whitespace-nowrap truncate">
+                          {lastLapSec ? formatLapTime(lastLapSec) : '—'}{' '}
+                          <span className="text-xs text-slate-400">
+                            {bestLapSec ? formatLapTime(bestLapSec) : ''}
+                          </span>
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-400 font-medium">Stint rivais</div>
+                        <div className="text-sm font-mono-num text-slate-200 mt-0.5 truncate">
+                          {carAhead && !carAhead.dnf
+                            ? `▲ ${stintOf(carAhead.driverId)}v ${COMPOUND_META[carAhead.compound].short}`
+                            : '▲ —'}{' '}
+                          <span className="text-slate-600">·</span>{' '}
+                          {carBehind && !carBehind.dnf
+                            ? `▼ ${stintOf(carBehind.driverId)}v ${COMPOUND_META[carBehind.compound].short}`
+                            : '▼ —'}
+                        </div>
+                      </div>
+                      {tierFeat.hasPitStop && (
+                        <div>
+                          <div className="text-[11px] text-slate-400 font-medium">Projeção box</div>
+                          <div
+                            className={`text-sm font-mono-num font-bold mt-0.5 whitespace-nowrap ${
+                              projectedPos <= playerCar.position
+                                ? 'text-emerald-400'
+                                : projectedPos >= playerCar.position + 5
+                                  ? 'text-red-400'
+                                  : 'text-white'
+                            }`}
+                          >
+                            Volta em P{projectedPos}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Optional ERS hint */}
+                  {tierFeat.hasErs && shouldShowHint('ers') && (
+                    <div
+                      className={`${
+                        mobileBroadcastTab === 'LIVE' ? 'flex' : 'hidden'
+                      } lg:flex px-3 py-1.5 rounded-lg bg-white/[0.06] border border-white/15 items-center justify-between gap-2 text-xs text-slate-200`}
+                    >
+                      <span>ERS recarrega em Colher e dá +0,18s/volta em Atacar até zerar a bateria.</span>
+                      <button
+                        type="button"
+                        onClick={() => dismissHint('ers')}
+                        className="shrink-0 font-bold underline cursor-pointer min-h-[32px] px-1"
+                      >
+                        Ok
+                      </button>
+                    </div>
+                  )}
+
+                  {/* LIVE TRACK MAP (Desktop always, Mobile on LIVE tab) */}
+                  <div className={`${mobileBroadcastTab === 'LIVE' ? 'block' : 'hidden'} lg:block`}>
+                    <LiveTrackMap
+                      circuit={circuit}
+                      trackCache={trackCache}
+                      carDots={carDots}
+                      dotRefs={dotRefs}
+                      flag={flag}
+                      weather={weather}
+                      trackRubber={trackRubber}
+                      autoPlaying={autoPlaying}
+                      playerCar={playerCar}
+                      selectedDriverId={selectedDriverId}
+                      onSelectDriver={(id) =>
+                        setSelectedDriverId((prev) => (prev === id ? playerCar?.driverId ?? null : id))
+                      }
+                      teamPrimaryColor={team.primaryColor}
+                      hasErs={tierFeat.hasErs}
+                      isKart={tierFeat.isKart}
+                      forecastHeadline={forecast.headline}
+                      showForecast={!isRunningSprint}
+                      lap={lap}
+                      totalLaps={totalLaps}
+                      stintAge={playerCar ? stintOf(playerCar.driverId) : 0}
+                    >
+                      {desktopControls}
+                    </LiveTrackMap>
+                  </div>
+
+                  {/* Mobile Compact Latest Radio / Flag Strip on LIVE tab */}
+                  {mobileBroadcastTab === 'LIVE' && latestRadioOrFlag && (
+                    <button
+                      type="button"
+                      onClick={() => setMobileBroadcastTab('FEED')}
+                      className="lg:hidden w-full text-left bg-[#0D1017] border border-white/[0.09] rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
+                          {latestRadioOrFlag.kind === 'RADIO' ? (
+                            <Radio className="w-3.5 h-3.5 text-slate-200 shrink-0" />
+                          ) : latestRadioOrFlag.kind === 'FLAG' ? (
+                            <Flag className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                          ) : (
+                            <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                          )}
+                          <span className="truncate">
+                            {latestRadioOrFlag.kind === 'RADIO'
+                              ? `Rádio · ${latestRadioOrFlag.sender ?? 'Equipe'}`
+                              : latestRadioOrFlag.kind === 'FLAG'
+                                ? 'Bandeira'
+                                : 'Direção de Prova'}
+                          </span>
+                          <span className="font-mono-num text-slate-500">V{latestRadioOrFlag.lap}</span>
+                        </div>
+                        <p className="text-xs text-slate-100 truncate mt-0.5">{latestRadioOrFlag.text}</p>
+                      </div>
+                      <span className="text-xs text-slate-400 font-semibold shrink-0">Ver</span>
+                    </button>
+                  )}
+
+                  {/* Mobile Compact Top Timing Tower Preview on LIVE tab */}
+                  {mobileBroadcastTab === 'LIVE' && (
+                    <div className="lg:hidden">
+                      <TimingTower
+                        cars={cars}
+                        lap={lap}
+                        totalLaps={totalLaps}
+                        mode={towerMode}
+                        onModeChange={setTowerMode}
+                        selectedDriverId={selectedDriverId}
+                        onSelectDriver={(id) =>
+                          setSelectedDriverId((prev) => (prev === id ? playerCar?.driverId ?? null : id))
+                        }
+                        stintStartLap={stintStartLap}
+                        fastestLapCarId={fastestLapCarId}
+                        hasDrs={tierFeat.hasDrs}
+                        hasPitStop={tierFeat.hasPitStop}
+                        compactLimit={6}
+                        onExpandAll={() => setMobileBroadcastTab('TOWER')}
+                      />
+                    </div>
+                  )}
+
+                  {/* Interactive Two-Way Team Radio Controls (Desktop always, Mobile inside FEED tab) */}
+                  <div className={`${mobileBroadcastTab === 'FEED' ? 'block' : 'hidden'} lg:block`}>
+                    <TeamRadioPanel
+                      engineerName={team.staff[0]?.name ?? 'Engenheiro'}
+                      teamColor={team.primaryColor}
+                      paceMode={paceMode}
+                      ersMode={ersMode}
+                      fuelSave={fuelSave}
+                      fuelPct={playerCar?.fuelKg ?? 100}
+                      strategyPlan={strategyPlan}
+                      hasPitStop={tierFeat.hasPitStop}
+                      hasErs={tierFeat.hasErs}
+                      disabled={Boolean(playerCar?.dnf) || lap >= totalLaps}
+                      queuedPitCompound={queuedPit?.compound ?? null}
+                      onCommand={handleRadioCommand}
+                    />
+                  </div>
+
+                  {/* Bottom Broadcast Data Tray: Pace & Position Charts + Radio/Incidents/Pits */}
+                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 sm:gap-4">
+                    <div className={`${mobileBroadcastTab === 'CHARTS' ? 'block' : 'hidden'} lg:block`}>
+                      <PaceAndPositionCharts
+                        cars={cars}
+                        lapHistory={lapHistory}
+                        lapTimesHistory={lapTimesHistory}
+                        pitLog={pitLog}
+                        selectedDriverId={selectedDriverId}
+                        totalLaps={totalLaps}
+                      />
+                    </div>
+
+                    <div className={`${mobileBroadcastTab === 'FEED' ? 'block' : 'hidden'} lg:block`}>
+                      <RaceFeedAndPits
+                        feed={effectiveFeed}
+                        pitLog={pitLog}
+                        filter={feedFilter}
+                        onFilterChange={setFeedFilter}
+                        hasPitStop={tierFeat.hasPitStop}
+                        maxHeightClass={mobileBroadcastTab === 'FEED' ? 'h-[420px] lg:h-[248px]' : 'h-[248px]'}
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* ==================== 6. RACE RESULTS + INLINE PODIUM (1-2 TAPS TO HUB) ==================== */}
         {(stage === 'RESULTS' || stage === 'PRESS') && finalResult && (() => {
