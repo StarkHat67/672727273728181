@@ -1,67 +1,19 @@
 import { CIRCUITS } from '../data/circuits';
 import { NARRATIVE_EVENTS } from '../data/events';
-import { fillRumorTemplate, RUMOR_TEMPLATES } from '../data/livingWorld';
+import { fillRumorTemplate, REGULATION_PRESETS, RUMOR_TEMPLATES } from '../data/livingWorld';
 import { PERSONALITIES } from '../data/skills';
 import { INITIAL_DRIVERS, INITIAL_TEAMS, TIER_CONFIG } from '../data/teams';
 import { isTierHigher } from './tierFeatures';
 import { buildRookieAIProfile, computeDriverArchetype, getDriverAIProfile } from './driverAI';
 import {
-  buildPreContractOfferForPlayer,
-  computeContractBuyoutM,
-  createEmptyDriverMarket,
-  ensureDriverMarket,
-  enrichDriverMarketProfile,
-  evaluateDriverForTeam,
-  executePreContractsOnRollover,
-} from './driverMarket';
-import {
-  createEmptyCarDevelopment,
-  rolloverCarDevelopmentSeason,
-} from './carDevelopment';
-import {
-  applyOffseasonRegulations,
-  createInitialRegulationSystem,
-} from './regulations';
-export {
-  NEXT_GEN_BUDGET_CHUNK_M,
-  NEXT_GEN_RP_CHUNK,
-  advanceRegulationRound,
-  ensureRegulationSystem,
-  getAtrTestingBonus,
-  getTeamNextGenPrep,
-  investInNextGenCar,
-  setPlayerNextGenFocus,
-} from './regulations';
-export {
-  CAR_COMPONENTS,
-  DEV_DEPARTMENTS,
-  DEV_SCOPE_CONFIG,
-  advanceCarDevelopmentRound,
-  cancelManufacturingOrder,
-  computeCarCircuitPerformance,
-  ensureCarDevelopment,
-  ensureTeamCarDev,
-  getCircuitCarProfile,
-  getEffectiveComponentRatings,
-  getMaxFactorySlots,
-  quoteComponentDevelopment,
-  rushManufacturingOrder,
-  startComponentDevelopment,
-} from './carDevelopment';
-export {
-  advanceDriverMarketRound,
-  buildPreContractOfferForPlayer,
-  computeContractBuyoutM,
-  declinePlayerMarketNegotiation,
-  evaluateDriverForTeam,
-  evaluateOfferByDriver,
-  getAcademyLabel,
-  getDriverRecentAvg,
-  openPlayerMarketNegotiation,
-  ownerNegotiateDriverSigning,
-  recordRaceResultsInMarket,
-  signPlayerPreContract,
-  submitPlayerMarketCounter,
+  applyPreContractsAtSeasonEnd,
+  buildMarketContext,
+  estimateFairSalaryK,
+  evaluateDriverAcceptance,
+  evaluateDriverSeatHeat,
+  findFeederAcademyCandidates,
+  scoreDriverForTeam,
+  shouldDriverRetire,
 } from './driverMarket';
 import {
   AIDriver,
@@ -73,7 +25,6 @@ import {
   EventOption,
   HelmetConfig,
   JuniorProtege,
-  MarketTransferLog,
   NarrativeEvent,
   NegotiationMood,
   NegotiationTerms,
@@ -84,11 +35,13 @@ import {
   RaceWeekendResult,
   RdAllocation,
   RegulationSummary,
+  RegulationTeamShift,
   RivalArcChapter,
   SkillKey,
   TeamData,
   TeamFacilities,
   Tier,
+  TransferRecord,
   TransferRumor,
 } from '../types/game';
 
@@ -416,9 +369,7 @@ export function createNewCareer(params: {
   };
 
   const teams: TeamData[] = JSON.parse(JSON.stringify(INITIAL_TEAMS));
-  const drivers: AIDriver[] = (JSON.parse(JSON.stringify(INITIAL_DRIVERS)) as AIDriver[]).map((d) =>
-    enrichDriverMarketProfile(d)
-  );
+  const drivers: AIDriver[] = JSON.parse(JSON.stringify(INITIAL_DRIVERS));
 
   // Place player in a mid-field Kart team (replace 2nd driver of Parolin)
   const startTeam = teams.find((t) => t.id === 'kt_parolin') || teams.find((t) => t.tier === 'KART')!;
@@ -531,9 +482,6 @@ export function createNewCareer(params: {
     nextRaceQualiBonus: 0,
     nextRaceTyreBonus: 0,
     tutorialStep: 1,
-    driverMarket: createEmptyDriverMarket(),
-    carDevelopment: createEmptyCarDevelopment(teams, seed),
-    regulationSystem: createInitialRegulationSystem(teams, seed, 2025),
   };
 }
 
@@ -691,7 +639,6 @@ export function evaluateEventOutcome(
 }
 
 export function generateContractOffers(state: CareerState): ContractOffer[] {
-  const signedPreContract = buildPreContractOfferForPlayer(state);
   const rng = mulberry32(state.seed + state.year * 77 + state.player.stats.reputacao);
   const tierOrder: Tier[] = ['KART', 'F4', 'F3', 'F2', 'F1'];
   const curIdx = tierOrder.indexOf(state.tier);
@@ -738,30 +685,47 @@ export function generateContractOffers(state: CareerState): ContractOffer[] {
     (clauseActive && (playerRank > targetPosContract + 4 || (targetPosContract <= 5 && teamRank > 6))) ||
     (isVeteranBottomOnly && !isBottomHalfInTier(currentTeam));
 
+  if (state.signedPlayerPreContract && !dismissedByTeam && !forcedRelegation) {
+    const pre = state.signedPlayerPreContract;
+    const preTeam = state.teams.find((t) => t.id === pre.teamId);
+    if (preTeam) {
+      return [
+        {
+          ...pre,
+          carRating: preTeam.carRating,
+          isPreContract: true,
+          contractReason: `Pré-contrato assinado durante ${state.year} — apresentação imediata para ${state.year + 1}.`,
+          managerNote: `Acordo vinculante firmado com a ${preTeam.shortName}! Basta assinar a transição para iniciar ${state.year + 1}.`,
+        },
+      ];
+    }
+  }
+
   if (state.player.contractYearsLeft > 1 && !exitClauseTriggered) {
-    const continuationOffer: ContractOffer = {
-      id: `offer_${currentTeam.id}_${state.year}_cont`,
-      teamId: currentTeam.id,
-      tier: currentTeam.tier,
-      teamName: currentTeam.name,
-      teamColor: currentTeam.primaryColor,
-      carRating: currentTeam.carRating,
-      salary: state.player.salary,
-      years: state.player.contractYearsLeft - 1,
-      role: state.player.role,
-      winBonus: state.contractWinBonus ?? Math.round(state.player.salary * 0.03),
-      targetPosition: targetPosContract,
-      hasExitClause: clauseActive,
-      exitClause: !clauseActive
-        ? 'Sem cláusula de saída antecipada'
-        : targetPosContract <= 5
-          ? 'Liberação se carro ficar fora do Top 6 construtores'
-          : `Liberação se terminar abaixo de Top ${targetPosContract + 4}`,
-      exitClauseActive: false,
-      isSecretMeeting: false,
-      managerNote: `Contrato multianual vigente (${state.player.contractYearsLeft - 1} ano(s) restante(s)) — a ${currentTeam.shortName} exige continuidade.`,
-    };
-    return signedPreContract ? [signedPreContract, continuationOffer] : [continuationOffer];
+    return [
+      {
+        id: `offer_${currentTeam.id}_${state.year}_cont`,
+        teamId: currentTeam.id,
+        tier: currentTeam.tier,
+        teamName: currentTeam.name,
+        teamColor: currentTeam.primaryColor,
+        carRating: currentTeam.carRating,
+        salary: state.player.salary,
+        years: state.player.contractYearsLeft - 1,
+        role: state.player.role,
+        winBonus: state.contractWinBonus ?? Math.round(state.player.salary * 0.03),
+        targetPosition: targetPosContract,
+        hasExitClause: clauseActive,
+        exitClause: !clauseActive
+          ? 'Sem cláusula de saída antecipada'
+          : targetPosContract <= 5
+            ? 'Liberação se carro ficar fora do Top 6 construtores'
+            : `Liberação se terminar abaixo de Top ${targetPosContract + 4}`,
+        exitClauseActive: false,
+        isSecretMeeting: false,
+        managerNote: `Contrato multianual vigente (${state.player.contractYearsLeft - 1} ano(s) restante(s)) — a ${currentTeam.shortName} exige continuidade.`,
+      },
+    ];
   }
 
   // Shorter junior ladder: promotion threshold + minimum age of next tier
@@ -998,11 +962,6 @@ export function generateContractOffers(state: CareerState): ContractOffer[] {
       contractReason: 'Contrato de Piloto de Testes / Reserva (chance de substituir em 2–3 etapas e se reconstruir).',
       managerNote: `Sem vaga titular imediata? A ${reserveTeam.shortName} oferece vaga de Piloto de Testes/Reserva para manter você no paddock.`,
     });
-  }
-
-  if (signedPreContract) {
-    const filtered = offers.filter((o) => o.teamId !== signedPreContract.teamId);
-    return [signedPreContract, ...filtered];
   }
 
   return offers;
@@ -1353,17 +1312,9 @@ function runMarketCascadeAndRepair(
           continue;
         }
 
-        // 2. Best active driver from tier below (preferring academy affiliation!)
+        // 2. Best active driver from tier below (removed from old team!)
         if (belowTier) {
           const belowTeams = teams.filter((bt) => bt.tier === belowTier);
-          const academyBonusFor = (d: AIDriver) => {
-            if (!d.academyTeamId) return 0;
-            if (d.academyTeamId === team.id) return 14;
-            if (team.id === 'f1_vcarb' && d.academyTeamId === 'f1_redbull') return 12;
-            if (team.id === 'f1_haas' && d.academyTeamId === 'f1_ferrari') return 7;
-            if (team.id === 'f1_williams' && d.academyTeamId === 'f1_mercedes') return 6;
-            return 0;
-          };
           const candidate = drivers
             .filter(
               (d) =>
@@ -1373,11 +1324,7 @@ function runMarketCascadeAndRepair(
                 d.tier === belowTier &&
                 belowTeams.some((bt) => bt.drivers.includes(d.id))
             )
-            .sort(
-              (a, b) =>
-                b.rating + b.potential * 0.2 + academyBonusFor(b) -
-                (a.rating + a.potential * 0.2 + academyBonusFor(a))
-            )[0];
+            .sort((a, b) => b.rating + b.potential * 0.2 - (a.rating + a.potential * 0.2))[0];
 
           if (candidate) {
             belowTeams.forEach((bt) => {
@@ -1386,8 +1333,6 @@ function runMarketCascadeAndRepair(
             candidate.tier = tier;
             candidate.teamId = team.id;
             candidate.isFreeAgent = false;
-            candidate.contractYears = tier === 'F1' ? 2 : 1;
-            candidate.seasonsInCurrentTeam = 1;
             candidate.rating =
               tier === 'F1'
                 ? Math.max(77, Math.min(candidate.potential, candidate.rating + 6))
@@ -1453,131 +1398,148 @@ function runMarketCascadeAndRepair(
 }
 
 function applyAITierTransfers(
+  state: CareerState,
   teams: TeamData[],
   drivers: AIDriver[],
   playerTier: Tier,
   driverPoints: Record<string, number>,
-  rng: () => number,
-  stateForEval?: CareerState
-): { notes: string[]; logs: MarketTransferLog[] } {
+  targetYear: number,
+  rng: () => number
+): { notes: string[]; records: TransferRecord[] } {
   const transferNotes: string[] = [];
-  const transferLogs: MarketTransferLog[] = [];
+  const records: TransferRecord[] = [];
   const driverMap = new Map(drivers.map((d) => [d.id, d]));
   const tiersToSwap: Tier[] = playerTier === 'F1' ? ['F1', 'F2'] : ['F1', playerTier];
-  const nextYear = (stateForEval?.year ?? 2025) + 1;
 
   tiersToSwap.forEach((tier) => {
-    const tierTeamsDesc = teams
-      .filter((t) => t.tier === tier)
-      .sort((a, b) => b.carRating - a.carRating);
+    const ctx = buildMarketContext({ ...state, teams, drivers, driverPoints }, tier);
+    const tierTeams = teams.filter((t) => t.tier === tier);
+    const tierTeamsDesc = [...tierTeams].sort((a, b) => b.carRating - a.carRating);
     if (tierTeamsDesc.length < 4) return;
 
     const half = Math.floor(tierTeamsDesc.length / 2);
     const upperTeams = tierTeamsDesc.slice(0, half);
     const lowerTeams = tierTeamsDesc.slice(half);
 
-    const scoreDriver = (d: AIDriver, team: TeamData) => {
-      if (stateForEval) {
-        const evalRes = evaluateDriverForTeam(
-          { ...stateForEval, teams, drivers, driverPoints },
-          d,
-          team
-        );
-        return evalRes.totalScore + (tier === playerTier ? (driverPoints[d.id] ?? 0) * 0.25 : (rng() - 0.5) * 6);
-      }
-      return tier === playerTier
-        ? (driverPoints[d.id] ?? 0) * 1.5 + d.rating
-        : d.rating + (rng() - 0.5) * 8;
-    };
-
-    const upperCandidates: { driver: AIDriver; team: TeamData; slot: number; score: number }[] = [];
+    // Evaluate heated/underperforming upper-half seats (respecting multi-year contracts unless severe)
+    const upperCandidates: { driver: AIDriver; team: TeamData; slot: number; heat: number; reason: string }[] = [];
     upperTeams.forEach((team) => {
       team.drivers.forEach((dId, slot) => {
         const drv = driverMap.get(dId);
         if (drv && !drv.isPlayer && !drv.retired && !drv.isFreeAgent && drv.tier === tier) {
-          upperCandidates.push({ driver: drv, team, slot, score: scoreDriver(drv, team) });
+          const h = evaluateDriverSeatHeat(drv, team, tierTeams, ctx);
+          // Protect drivers with long active contracts unless seat heat is critical
+          const protectedLong = drv.contractYears >= 2 && h.heat < 70;
+          if (!protectedLong) {
+            upperCandidates.push({ driver: drv, team, slot, heat: h.heat, reason: h.reason });
+          }
         }
       });
     });
 
-    const lowerCandidates: { driver: AIDriver; team: TeamData; slot: number; score: number }[] = [];
+    const lowerCandidates: { driver: AIDriver; team: TeamData; slot: number; evalScore: number; mainFactor: string }[] = [];
     lowerTeams.forEach((team) => {
       team.drivers.forEach((dId, slot) => {
         const drv = driverMap.get(dId);
         if (drv && !drv.isPlayer && !drv.retired && !drv.isFreeAgent && drv.tier === tier) {
-          // Respect multi-year contracts: allow only expiring deals (<=1) or buyout if team can afford
-          const buyoutM = computeContractBuyoutM(drv, true);
-          const lockedOut = drv.contractYears > 1 && buyoutM > 14;
-          if (!lockedOut) {
-            lowerCandidates.push({ driver: drv, team, slot, score: scoreDriver(drv, team) });
-          }
+          const ev = scoreDriverForTeam(drv, upperTeams[0] ?? team, ctx);
+          lowerCandidates.push({ driver: drv, team, slot, evalScore: ev.score, mainFactor: ev.mainFactor });
         }
       });
     });
 
     if (upperCandidates.length === 0 || lowerCandidates.length === 0) return;
 
-    upperCandidates.sort((a, b) => a.score - b.score); // worst in upper half
-    lowerCandidates.sort((a, b) => b.score - a.score); // best in lower half
-
+    upperCandidates.sort((a, b) => b.heat - a.heat); // hottest seat first
     const falling = upperCandidates[0];
-    const rising = lowerCandidates[0];
 
-    if (!falling || !rising || rising.score <= falling.score - 2) return;
+    // Check competing bidders for the best rising candidate (realistic bidding war!)
+    const rankedRising = [...lowerCandidates]
+      .sort((a, b) => {
+        const ea = scoreDriverForTeam(a.driver, falling.team, ctx).score;
+        const eb = scoreDriverForTeam(b.driver, falling.team, ctx).score;
+        return eb - ea;
+      });
+    const rising = rankedRising[0];
+    if (!falling || !rising) return;
 
-    // Only allow buyout swap if upper team budget permits
-    const risingBuyout = rising.driver.contractYears > 1 ? computeContractBuyoutM(rising.driver, true) : 0;
-    const fallingSeverance = falling.driver.contractYears > 1 ? computeContractBuyoutM(falling.driver, false) : 0;
-    if (tier === 'F1' && risingBuyout + fallingSeverance > 0 && falling.team.budget < risingBuyout) {
+    const topEval = scoreDriverForTeam(rising.driver, falling.team, ctx);
+    const fallingEval = scoreDriverForTeam(falling.driver, falling.team, ctx);
+    if (topEval.score < fallingEval.score - 4 && falling.heat < 60) return;
+
+    const competingTeam = upperTeams.find((t) => t.id !== falling.team.id && t.carRating >= falling.team.carRating - 4);
+    const offeredSalary = estimateFairSalaryK(rising.driver, tier, falling.team);
+    const accept = evaluateDriverAcceptance({
+      driver: rising.driver,
+      offerTeam: falling.team,
+      currentTeam: rising.team,
+      offeredSalaryK: offeredSalary,
+      offeredRole: rising.driver.rating >= 87 ? 'Primeiro Piloto' : 'Igualdade',
+      isPromotion: false,
+      rng,
+    });
+
+    if (!accept.accepted) {
+      if (tier === 'F1') {
+        records.push({
+          id: `tr_ref_end_${targetYear}_${rising.driver.id}`,
+          year: targetYear,
+          tier,
+          kind: 'recusa',
+          driverId: rising.driver.id,
+          driverName: rising.driver.name,
+          fromTeamId: rising.team.id,
+          fromTeamName: rising.team.shortName,
+          toTeamId: falling.team.id,
+          toTeamName: falling.team.shortName,
+          reason: accept.reason,
+          headline: `${rising.driver.name} recusou a ${falling.team.shortName}`,
+        });
+        transferNotes.push(`Negociação frustrada: ${rising.driver.name} ${accept.reason}.`);
+      }
       return;
     }
 
     // Direct seat swap preserving all team/driver invariants
-    const risingOldTeam = rising.team;
-    const fallingOldTeam = falling.team;
     falling.team.drivers[falling.slot] = rising.driver.id;
     rising.team.drivers[rising.slot] = falling.driver.id;
     rising.driver.teamId = falling.team.id;
+    rising.driver.salary = offeredSalary;
+    rising.driver.contractYears = tier === 'F1' ? 2 : 1;
     falling.driver.teamId = rising.team.id;
-    rising.driver.contractYears = 2;
     falling.driver.contractYears = 1;
-    rising.driver.seasonsInCurrentTeam = 1;
-    falling.driver.seasonsInCurrentTeam = 1;
-    if (risingBuyout > 0) {
-      falling.team.budget = Number(Math.max(15, falling.team.budget - risingBuyout).toFixed(1));
-    }
-
-    const reasonText =
-      risingBuyout > 0
-        ? `A ${fallingOldTeam.shortName} pagou multa rescisória de US$ ${risingBuyout.toFixed(1)}M para contratar ${rising.driver.name} pelo desempenho superior e potencial de título; ${falling.driver.name} assume o assento na ${risingOldTeam.shortName}.`
-        : `${rising.driver.name} subiu para a ${fallingOldTeam.shortName} após temporada forte no pelotão intermediário, enquanto ${falling.driver.name} busca recomeço na ${risingOldTeam.shortName}.`;
-
-    transferLogs.push({
-      id: `log_swap_${nextYear}_${tier}_${rising.driver.id}`,
-      year: nextYear,
-      round: 0,
-      type: risingBuyout > 0 ? 'buyout' : 'free_agent',
-      tier,
-      driverId: rising.driver.id,
-      driverName: rising.driver.name,
-      fromTeamId: risingOldTeam.id,
-      fromTeamName: risingOldTeam.shortName,
-      toTeamId: fallingOldTeam.id,
-      toTeamName: fallingOldTeam.shortName,
-      salary: rising.driver.salary,
-      buyoutM: risingBuyout > 0 ? risingBuyout : undefined,
-      motivation: reasonText,
-      headline: `${rising.driver.name} assina com a ${fallingOldTeam.shortName}`,
-    });
 
     if (tier === 'F1') {
+      const hasDispute = Boolean(competingTeam && rng() < 0.55);
+      const reason = hasDispute && competingTeam
+        ? `Disputa vencida sobre a ${competingTeam.shortName} (${topEval.mainFactor}); ${falling.driver.surname} saiu por ${falling.reason}.`
+        : `${topEval.mainFactor}; ${falling.driver.surname} deixou a vaga por ${falling.reason}.`;
+      const headline = hasDispute && competingTeam
+        ? `${falling.team.shortName} supera ${competingTeam.shortName} e fecha com ${rising.driver.name}`
+        : `${rising.driver.name} assume vaga na ${falling.team.shortName} em ${targetYear}`;
+      records.push({
+        id: `tr_end_${targetYear}_${rising.driver.id}`,
+        year: targetYear,
+        tier,
+        kind: hasDispute ? 'disputa' : falling.heat >= 62 ? 'demissao' : 'transferencia',
+        driverId: rising.driver.id,
+        driverName: rising.driver.name,
+        fromTeamId: rising.team.id,
+        fromTeamName: rising.team.shortName,
+        toTeamId: falling.team.id,
+        toTeamName: falling.team.shortName,
+        competingTeamName: hasDispute ? competingTeam?.shortName : undefined,
+        salary: offeredSalary,
+        reason,
+        headline,
+      });
       transferNotes.push(
-        `Mercado da F1: ${rising.driver.name} sobe para a ${fallingOldTeam.shortName}, enquanto ${falling.driver.name} assume vaga na ${risingOldTeam.shortName}.`
+        `${headline}. ${falling.driver.name} segue para a ${rising.team.shortName} (${falling.reason}).`
       );
     }
   });
 
-  return { notes: transferNotes, logs: transferLogs };
+  return { notes: transferNotes, records };
 }
 
 const PHYSICAL_DECAY_SKILLS: { key: SkillKey; label: string }[] = [
@@ -1725,8 +1687,10 @@ export function finalizeSeasonAndAdvance(
     }
   });
 
-  // 2. Update teams pastPositions, F1 constructors' prize money & dynamic technical regulations (NO artificial annual reset!)
-  const teamsWithBudget: TeamData[] = state.teams.map((t) => {
+  // 2. Update teams pastPositions, F1 constructors' prize money & regulation changes (carRating capped at 95)
+  const isRegulationShift = chosenOffer.tier === 'F1' && nextYear % 4 === 2;
+  const regShifts: RegulationTeamShift[] = [];
+  const updatedTeams: TeamData[] = state.teams.map((t) => {
     const tPos = teamStandings.findIndex((ts) => ts.team.id === t.id) + 1;
     const past = t.tier === state.tier && tPos > 0 ? [...t.pastPositions.slice(-3), tPos] : t.pastPositions;
     let budget = t.budget;
@@ -1736,30 +1700,74 @@ export function finalizeSeasonAndAdvance(
       const f1Pos = tPos > 0 ? tPos : 8;
       budget += Math.max(35, 160 - (f1Pos - 1) * 11);
     }
-    return { ...t, pastPositions: past, budget, upgrades: { ...t.upgrades }, drivers: [...t.drivers] };
+    const beforeRating = t.carRating;
+    let carRating = t.carRating;
+    let upgrades = { ...t.upgrades };
+    if (t.tier === 'F1' && isRegulationShift) {
+      const shift = Math.round((rng() - 0.45) * 10);
+      carRating = Math.max(72, Math.min(95, carRating + shift));
+      upgrades = {
+        aero: Math.max(70, Math.min(95, upgrades.aero + shift)),
+        motor: Math.max(70, Math.min(95, upgrades.motor + Math.round((rng() - 0.5) * 6))),
+        chassi: Math.max(70, Math.min(95, upgrades.chassi + shift)),
+        confiabilidade: Math.max(72, Math.min(95, upgrades.confiabilidade + Math.round((rng() - 0.5) * 5))),
+        pneus: Math.max(70, Math.min(95, upgrades.pneus + Math.round((rng() - 0.5) * 6))),
+      };
+      regShifts.push({
+        teamId: t.id,
+        teamName: t.shortName,
+        teamColor: t.primaryColor,
+        beforeRating,
+        afterRating: carRating,
+        delta: carRating - beforeRating,
+      });
+    } else {
+      const drift = Math.round((rng() - 0.48) * 3);
+      carRating = Math.max(30, Math.min(95, carRating + drift));
+      if (t.tier === 'F1') {
+        // Annual aero/chassis baseline reset as rivals catch up (-3 to -4 per branch toward baseline)
+        upgrades = {
+          aero: Math.max(74, Math.min(92, upgrades.aero - 3 + Math.round((rng() - 0.5) * 2))),
+          motor: Math.max(74, Math.min(92, upgrades.motor - 3 + Math.round((rng() - 0.5) * 2))),
+          chassi: Math.max(74, Math.min(92, upgrades.chassi - 3 + Math.round((rng() - 0.5) * 2))),
+          confiabilidade: Math.max(74, Math.min(92, upgrades.confiabilidade - 3 + Math.round((rng() - 0.5) * 2))),
+          pneus: Math.max(74, Math.min(92, upgrades.pneus - 3 + Math.round((rng() - 0.5) * 2))),
+        };
+      }
+    }
+    return { ...t, pastPositions: past, budget, carRating, upgrades, drivers: [...t.drivers] };
   });
 
-  const f1StandingsOrder =
-    state.tier === 'F1'
-      ? teamStandings.map((ts) => ts.team.id)
-      : [...teamsWithBudget].filter((t) => t.tier === 'F1').sort((a, b) => b.carRating - a.carRating).map((t) => t.id);
+  let regulationSummary: RegulationSummary | null = null;
+  let nextActiveRegulation = state.activeRegulation ?? null;
+  if (isRegulationShift) {
+    const preset = REGULATION_PRESETS[Math.floor(nextYear / 4) % REGULATION_PRESETS.length];
+    const sortedByAbs = [...regShifts].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+    const winners = regShifts.filter((s) => s.delta > 0).sort((a, b) => b.delta - a.delta).slice(0, 3).map((s) => s.teamName);
+    const losers = regShifts.filter((s) => s.delta < 0).sort((a, b) => a.delta - b.delta).slice(0, 3).map((s) => s.teamName);
+    regulationSummary = {
+      year: nextYear,
+      title: preset.title,
+      summary: preset.summary,
+      effectLine: preset.effectLine,
+      paceDeltaSec: preset.paceDeltaSec,
+      wearMult: preset.wearMult,
+      winners: winners.length > 0 ? winners : [sortedByAbs[0]?.teamName ?? 'Grid'],
+      losers: losers.length > 0 ? losers : [sortedByAbs[sortedByAbs.length - 1]?.teamName ?? 'Grid'],
+      topShifts: sortedByAbs.slice(0, 3),
+    };
+    nextActiveRegulation = {
+      year: nextYear,
+      title: preset.title,
+      effectLine: preset.effectLine,
+      paceDeltaSec: preset.paceDeltaSec,
+      wearMult: preset.wearMult,
+    };
+  }
 
-  const regResult = applyOffseasonRegulations({
-    state,
-    nextYear,
-    updatedTeamsBase: teamsWithBudget,
-    teamStandingsIds: f1StandingsOrder,
-    isMovingToOrInF1: chosenOffer.tier === 'F1',
-    rng,
-  });
-  const updatedTeams: TeamData[] = regResult.teams;
-  const isRegulationShift = regResult.isMajorShift;
-  const regulationSummary: RegulationSummary | null = regResult.regulationSummary;
-  const nextActiveRegulation = regResult.activeRegulation;
-  const nextRegulationSystem = regResult.regulationSystem;
-  const regNews: NewsItem[] = regResult.news;
-
-  // 2. Permanent retirement + age/rating evolution
+  // 2. Permanent retirement (coherent age/rating/seat-loss model) + age/rating/contract evolution
+  const retireRecords: TransferRecord[] = [];
+  const marketCtxEnd = buildMarketContext(state, state.tier);
   const updatedDrivers: AIDriver[] = state.drivers.map((d) => {
     if (d.id === state.player.id) {
       return {
@@ -1812,19 +1820,41 @@ export function finalizeSeasonAndAdvance(
       qualifyingPace,
       pressureComposure,
     };
-    const curTeamForDriver = updatedTeams.find((t) => t.id === d.teamId);
-    const uncompetitiveCar = Boolean(curTeamForDriver && curTeamForDriver.carRating < 82);
-    const declining = rating <= d.rating - 1;
-    const retired =
-      d.tier === 'F1' &&
-      (confirmedRetires.has(d.id) ||
-        (age >= 42 && rng() > 0.45) ||
-        (age >= 39 && (uncompetitiveCar || declining) && rng() < 0.35));
-    const nextContractYears = retired
-      ? 0
-      : Math.max(1, (d.contractYears ?? 1) - 1);
-    const nextSeasonsInTeam = retired ? d.seasonsInCurrentTeam ?? 1 : (d.seasonsInCurrentTeam ?? 1) + 1;
-    return enrichDriverMarketProfile({
+    const nextContractYears = Math.max(1, d.contractYears - 1);
+    const oldTeamObj = state.teams.find((t) => t.id === d.teamId);
+    const retireCheck = shouldDriverRetire(
+      { ...d, age, rating },
+      marketCtxEnd,
+      {
+        isConfirmedRumor: confirmedRetires.has(d.id),
+        lostTopSeat: Boolean(d.isFreeAgent || (oldTeamObj && oldTeamObj.carRating < 81)),
+        rng,
+      }
+    );
+    const retired = retireCheck.retire;
+    if (retired && !confirmedRetires.has(d.id)) {
+      retireRecords.push({
+        id: `tr_ret_${nextYear}_${d.id}`,
+        year: nextYear,
+        tier: d.tier,
+        kind: 'aposentadoria',
+        driverId: d.id,
+        driverName: d.name,
+        fromTeamId: d.teamId || undefined,
+        fromTeamName: oldTeamObj?.shortName,
+        reason: retireCheck.reason,
+        headline: `${d.name} anuncia aposentadoria da ${d.tier}`,
+      });
+      rumorNews.push({
+        id: `news_ret_${nextYear}_${d.id}`,
+        dateLabel: `Mercado ${nextYear}`,
+        headline: `${d.name} anuncia aposentadoria da ${d.tier}`,
+        summary: `Motivo: ${retireCheck.reason}. Uma vaga se abre no grid de ${nextYear}.`,
+        category: 'Mercado',
+        highlight: true,
+      });
+    }
+    return {
       ...d,
       age,
       rating,
@@ -1834,39 +1864,12 @@ export function finalizeSeasonAndAdvance(
       tyreManagement,
       qualifyingPace,
       pressureComposure,
+      contractYears: retired ? 0 : nextContractYears,
       archetype: computeDriverArchetype(updatedAI, age),
-      contractYears: nextContractYears,
-      seasonsInCurrentTeam: nextSeasonsInTeam,
       retired,
       teamId: retired ? '' : d.teamId,
       isFreeAgent: retired ? false : Boolean(d.isFreeAgent),
-    });
-  });
-
-  // Track newly retired drivers in market transfer log
-  const rolloverMarketLogs: MarketTransferLog[] = [];
-  const rolloverMarketNews: NewsItem[] = [];
-  const prevDriverMap = new Map(state.drivers.map((d) => [d.id, d]));
-  updatedDrivers.forEach((d) => {
-    const before = prevDriverMap.get(d.id);
-    if (d.retired && before && !before.retired) {
-      const oldTeam = updatedTeams.find((t) => t.id === before.teamId);
-      rolloverMarketLogs.push({
-        id: `log_ret_${nextYear}_${d.id}`,
-        year: nextYear,
-        round: 0,
-        type: 'retirement',
-        tier: d.tier,
-        driverId: d.id,
-        driverName: d.name,
-        fromTeamId: oldTeam?.id,
-        fromTeamName: oldTeam?.shortName,
-        motivation: confirmedRetires.has(d.id)
-          ? `Aposentadoria confirmada aos ${d.age} anos após ciclo na ${oldTeam?.shortName ?? d.tier}.`
-          : `Decidiu encerrar a carreira aos ${d.age} anos em meio ao desgaste físico e perda de competitividade.`,
-        headline: `${d.name} anuncia aposentadoria da ${d.tier}`,
-      });
-    }
+    };
   });
 
   // 3. Remove player & retired drivers from all seats
@@ -1926,45 +1929,26 @@ export function finalizeSeasonAndAdvance(
     targetTeam.drivers.push(state.player.id);
   }
 
-  // 4b. Execute signed AI pre-contracts for nextYear respecting seats & buyouts
-  const prevDriverMarket = ensureDriverMarket(state);
-  const preExec = executePreContractsOnRollover({
+  // 4b. Apply signed binding pre-contracts for nextYear cleanly
+  const preApplied = applyPreContractsAtSeasonEnd({
     teams: updatedTeams,
     drivers: updatedDrivers,
-    preContracts: prevDriverMarket.preContracts,
-    nextYear,
+    preContracts: state.preContracts ?? [],
     playerId: state.player.id,
+    targetYear: nextYear,
   });
-  rolloverMarketLogs.push(...preExec.logs);
-  rolloverMarketNews.push(...preExec.news);
+  preApplied.news.forEach((n) => rumorNews.unshift(n));
 
-  // 5. Run cascading market resolution + integrity repair, then AI performance transfers
-  const market = runMarketCascadeAndRepair(preExec.teams, preExec.drivers, state.player.id, nextYear, rng);
-  const transferResult = applyAITierTransfers(market.teams, market.drivers, state.tier, state.driverPoints, rng, state);
-  const transferNews = transferResult.notes;
-  rolloverMarketLogs.push(...transferResult.logs);
-
-  // Log player contract movement
-  if (chosenOffer.teamId !== currentTeam.id) {
-    rolloverMarketLogs.unshift({
-      id: `log_player_${nextYear}_${chosenOffer.teamId}`,
-      year: nextYear,
-      round: 0,
-      type: prevDriverMarket.preContracts.some((p) => p.isPlayer && p.status === 'assinado' && p.effectiveYear === nextYear && p.toTeamId === chosenOffer.teamId)
-        ? 'pre_contract'
-        : 'player_signing',
-      tier: chosenOffer.tier,
-      driverId: state.player.id,
-      driverName: state.player.name,
-      fromTeamId: currentTeam.id,
-      fromTeamName: currentTeam.shortName,
-      toTeamId: targetTeam.id,
-      toTeamName: targetTeam.shortName,
-      salary: chosenOffer.salary,
-      motivation: chosenOffer.contractReason || chosenOffer.managerNote || `Novo desafio na ${targetTeam.shortName} em ${nextYear}.`,
-      headline: `${state.player.name} fecha com a ${targetTeam.shortName} (${chosenOffer.tier})`,
-    });
-  }
+  // 5. Run cascading market resolution + integrity repair, then AI performance/bidding transfers
+  const market = runMarketCascadeAndRepair(preApplied.teams, preApplied.drivers, state.player.id, nextYear, rng);
+  const aiMarket = applyAITierTransfers(state, market.teams, market.drivers, state.tier, state.driverPoints, nextYear, rng);
+  const transferNews = aiMarket.notes;
+  const combinedTransferLog: TransferRecord[] = [
+    ...aiMarket.records,
+    ...preApplied.records,
+    ...retireRecords,
+    ...(state.transferLog ?? []),
+  ].slice(0, 40);
 
   // 5b. Junior Academy progression (costs 3% of annual salary per season)
   let nextProtege: JuniorProtege | null = state.protege ? { ...state.protege, history: [...state.protege.history] } : null;
@@ -2157,7 +2141,7 @@ export function finalizeSeasonAndAdvance(
       category: 'Bastidores',
     });
   }
-  [...sponsorNews, ...protegeNews, ...rumorNews, ...rolloverMarketNews].forEach((n) => news.unshift(n));
+  [...sponsorNews, ...protegeNews, ...rumorNews].forEach((n) => news.unshift(n));
   transferNews.forEach((txt, idx) => {
     news.unshift({
       id: `news_market_${nextYear}_${idx}`,
@@ -2167,7 +2151,16 @@ export function finalizeSeasonAndAdvance(
       category: 'Mercado',
     });
   });
-  [...regNews].reverse().forEach((n) => news.unshift(n));
+  if (regulationSummary) {
+    news.unshift({
+      id: `news_reg_${nextYear}`,
+      dateLabel: `Regulamento ${nextYear}`,
+      headline: `Novo Regulamento F1: ${regulationSummary.title}!`,
+      summary: `${regulationSummary.effectLine}. Ganhos: ${regulationSummary.winners.join(', ')} · Quedas: ${regulationSummary.losers.join(', ')}.`,
+      category: 'Regulamento',
+      highlight: true,
+    });
+  }
 
   // Track target miss streak and explain dismissals / relegation / reserve seats / Casual warnings
   const metSeasonTarget =
@@ -2279,6 +2272,11 @@ export function finalizeSeasonAndAdvance(
     isReserveSeason: Boolean(chosenOffer.isReserve),
     reserveRacesAllowed: chosenOffer.isReserve ? 3 : 0,
     playerInterestRumorTeamId: confirmedPlayerInterestTeamId,
+    preContracts: preApplied.preContracts.filter((pc) => pc.status === 'assinado' || pc.targetYear >= nextYear).slice(0, 12),
+    transferLog: combinedTransferLog,
+    playerPreContractOffer: null,
+    signedPlayerPreContract: null,
+    midSeasonWindowStep: 0,
     lastCalendarShiftNote,
     extraTrainingRoundKey: undefined,
     lastLivingCostK: livingCostK,
@@ -2293,7 +2291,6 @@ export function finalizeSeasonAndAdvance(
     protege: nextProtege,
     activeRegulation: chosenOffer.tier === 'F1' ? nextActiveRegulation : null,
     pendingRegulationSummary: regulationSummary,
-    regulationSystem: nextRegulationSystem,
     pendingTierDebut: isTierHigher(chosenOffer.tier, state.tier) ? chosenOffer.tier : null,
     teammateRel: changedTeam ? 65 : (state.teammateRel ?? 65),
     flags: {
@@ -2303,17 +2300,6 @@ export function finalizeSeasonAndAdvance(
       dominant_champ_year: false,
     },
     newsFeed: news.slice(0, 40),
-    driverMarket: {
-      negotiations: [],
-      preContracts: preExec.updatedPreContracts.slice(0, 20),
-      transferLog: [...rolloverMarketLogs, ...prevDriverMarket.transferLog].slice(0, 35),
-      lastEvaluatedRoundKey: undefined,
-      midSeasonWindowOpen: false,
-      hotSeatDriverIds: [],
-      retiringSoonDriverIds: market.drivers
-        .filter((d) => !d.isPlayer && !d.retired && !d.isFreeAgent && d.tier === 'F1' && d.age >= 36)
-        .map((d) => d.id),
-    },
   };
 
   if (state.player.isTeamOwner && state.player.ownedTeamId && state.tier === 'F1') {
@@ -2335,11 +2321,6 @@ export function finalizeSeasonAndAdvance(
     );
     nextState = { ...nextState, teams: repaired.teams, drivers: repaired.drivers };
   }
-
-  nextState = {
-    ...nextState,
-    carDevelopment: rolloverCarDevelopmentSeason(state, nextState.teams, changedTeam),
-  };
 
   // Close rival arc with news if rival retired or changed tier; pick protege in F1 or closest rival
   const oldRival = state.rival;
@@ -2460,43 +2441,136 @@ export function generateTransferRumors(
   const plTemplates = RUMOR_TEMPLATES.filter((t) => t.kind === 'player_interest');
   const vtTemplates = RUMOR_TEMPLATES.filter((t) => t.kind === 'veteran_retire');
 
-  // 1. AI driver linked to another team in same tier
+  const marketCtx = buildMarketContext(state, state.tier);
+
+  // 1. Coherent AI driver rumor grounded in expiring contracts, seat heat & bidding wars
   if (activeDrivers.length > 0 && tierTeams.length >= 2) {
-    const drv = pick(activeDrivers);
-    const fromTeam = tierTeams.find((t) => t.id === drv.teamId);
-    const destOptions = tierTeams.filter((t) => t.id !== drv.teamId);
-    const toTeam = destOptions.length > 0 ? pick(destOptions) : undefined;
-    if (fromTeam && toTeam) {
-      const tpl = pick(aiTemplates);
-      const pos = Math.max(1, standings.findIndex((s) => s.driver.id === drv.id) + 1);
-      const vars = {
-        piloto: drv.name,
-        equipe: fromTeam.shortName,
-        destino: toTeam.shortName,
-        categoria: state.tier,
-        posicao: pos,
-        ano: nextYear,
-      };
+    const scoredDrivers = activeDrivers
+      .map((drv) => {
+        const fromTeam = tierTeams.find((t) => t.id === drv.teamId);
+        if (!fromTeam) return null;
+        const heat = evaluateDriverSeatHeat(drv, fromTeam, tierTeams, marketCtx);
+        const interestWeight = (drv.contractYears <= 1 ? 35 : 0) + heat.heat + drv.rating * 0.25;
+        return { drv, fromTeam, heat, interestWeight };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      .sort((a, b) => b.interestWeight - a.interestWeight);
+
+    const topChoice = scoredDrivers[Math.floor(rng() * Math.min(4, scoredDrivers.length))];
+    if (topChoice) {
+      const { drv, fromTeam, heat } = topChoice;
+      const destScored = tierTeams
+        .filter((t) => t.id !== fromTeam.id)
+        .map((t) => ({ team: t, ev: scoreDriverForTeam(drv, t, marketCtx) }))
+        .sort((a, b) => b.ev.score - a.ev.score);
+      const toTeam = destScored[0]?.team;
+      const competing = destScored[1]?.team;
+      if (toTeam) {
+        const isDispute = Boolean(competing && Math.abs(destScored[0].ev.score - destScored[1].ev.score) < 12 && state.tier !== 'KART');
+        const reason =
+          drv.contractYears <= 1
+            ? `contrato encerra em ${state.year}; ${destScored[0].ev.mainFactor}`
+            : `${heat.reason}; ${destScored[0].ev.mainFactor}`;
+        const confidence: TransferRumor['confidence'] =
+          drv.contractYears <= 1 || heat.heat >= 62 ? 'alta' : heat.heat >= 45 ? 'média' : 'baixa';
+
+        if (isDispute && competing) {
+          const rm: TransferRumor = {
+            id: `rm_${state.year}_${state.round}_bid_${drv.id}`,
+            kind: 'bidding_war',
+            year: state.year,
+            tier: state.tier,
+            driverId: drv.id,
+            driverName: drv.name,
+            fromTeamId: fromTeam.id,
+            fromTeamName: fromTeam.shortName,
+            toTeamId: toTeam.id,
+            toTeamName: toTeam.shortName,
+            competingTeamId: competing.id,
+            competingTeamName: competing.shortName,
+            confidence,
+            reason,
+            headline: `Disputa: ${toTeam.shortName} e ${competing.shortName} miram ${drv.name}`,
+            summary: `As duas equipes negociam em paralelo por ${drv.name} (${fromTeam.shortName}). Motivo: ${reason}.`,
+            status: 'ativo',
+          };
+          rumors.push(rm);
+          news.push({
+            id: `news_${rm.id}`,
+            dateLabel,
+            headline: `Rumor: ${rm.headline}`,
+            summary: rm.summary,
+            category: 'Mercado',
+            highlight: confidence === 'alta',
+          });
+        } else {
+          const tpl = pick(aiTemplates);
+          const pos = Math.max(1, standings.findIndex((s) => s.driver.id === drv.id) + 1);
+          const vars = {
+            piloto: drv.name,
+            equipe: fromTeam.shortName,
+            destino: toTeam.shortName,
+            categoria: state.tier,
+            posicao: pos,
+            ano: nextYear,
+          };
+          const rm: TransferRumor = {
+            id: `rm_${state.year}_${state.round}_ai_${drv.id}`,
+            kind: 'ai_move',
+            year: state.year,
+            tier: state.tier,
+            driverId: drv.id,
+            driverName: drv.name,
+            fromTeamId: fromTeam.id,
+            fromTeamName: fromTeam.shortName,
+            toTeamId: toTeam.id,
+            toTeamName: toTeam.shortName,
+            confidence,
+            reason,
+            headline: fillRumorTemplate(tpl.headline, vars),
+            summary: `${fillRumorTemplate(tpl.template, vars)} Motivo: ${reason}.`,
+            status: 'ativo',
+          };
+          rumors.push(rm);
+          news.push({
+            id: `news_${rm.id}`,
+            dateLabel,
+            headline: `Rumor: ${rm.headline}`,
+            summary: rm.summary,
+            category: 'Mercado',
+          });
+        }
+      }
+    }
+  }
+
+  // 1b. Academy promotion rumor (F4–F1 only; keeps Kart clean from F1 leaks)
+  if (state.tier !== 'KART' && tierTeams.length >= 2 && rng() < 0.6) {
+    const targetAcademyTeam = [...tierTeams].sort((a, b) => b.carRating - a.carRating)[
+      Math.floor(rng() * Math.min(4, tierTeams.length))
+    ];
+    const feeder = findFeederAcademyCandidates(state.drivers, state.teams, state.tier, targetAcademyTeam, marketCtx)[0];
+    if (feeder) {
       const rm: TransferRumor = {
-        id: `rm_${state.year}_${state.round}_ai_${drv.id}`,
-        kind: 'ai_move',
+        id: `rm_${state.year}_${state.round}_acad_${feeder.id}`,
+        kind: 'academy_promo',
         year: state.year,
         tier: state.tier,
-        driverId: drv.id,
-        driverName: drv.name,
-        fromTeamId: fromTeam.id,
-        fromTeamName: fromTeam.shortName,
-        toTeamId: toTeam.id,
-        toTeamName: toTeam.shortName,
-        headline: fillRumorTemplate(tpl.headline, vars),
-        summary: fillRumorTemplate(tpl.template, vars),
+        driverId: feeder.id,
+        driverName: feeder.name,
+        toTeamId: targetAcademyTeam.id,
+        toTeamName: targetAcademyTeam.shortName,
+        confidence: feeder.potential >= 88 ? 'alta' : 'média',
+        reason: `talento jovem (${feeder.age} anos) com alto potencial na ${feeder.tier}`,
+        headline: `${targetAcademyTeam.shortName} avalia promover ${feeder.name} da academia`,
+        summary: `Aos ${feeder.age} anos na ${feeder.tier}, ${feeder.name} é cotado para uma vaga na ${targetAcademyTeam.shortName} em ${nextYear}.`,
         status: 'ativo',
       };
       rumors.push(rm);
       news.push({
         id: `news_${rm.id}`,
         dateLabel,
-        headline: `Rumor: ${rm.headline}`,
+        headline: `Academia: ${rm.headline}`,
         summary: rm.summary,
         category: 'Mercado',
       });
@@ -2526,6 +2600,8 @@ export function generateTransferRumors(
       tier: state.tier,
       toTeamId: dest.id,
       toTeamName: dest.shortName,
+      confidence: playerHot && contractEnding ? 'alta' : playerHot || contractEnding ? 'média' : 'baixa',
+      reason: contractEnding ? 'contrato no último ano' : `boa fase em P${playerRank} no campeonato`,
       headline: fillRumorTemplate(tpl.headline, vars),
       summary: fillRumorTemplate(tpl.template, vars),
       status: 'ativo',
@@ -2563,6 +2639,8 @@ export function generateTransferRumors(
       driverName: vet.name,
       fromTeamId: vetTeam?.id,
       fromTeamName: vetTeam?.shortName,
+      confidence: vet.age >= 39 ? 'alta' : 'média',
+      reason: `desgaste e fim de ciclo aos ${vet.age} anos`,
       headline: fillRumorTemplate(tpl.headline, vars),
       summary: fillRumorTemplate(tpl.template, vars),
       status: 'ativo',

@@ -57,7 +57,9 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
   );
   const [removedOfferIds, setRemovedOfferIds] = useState<string[]>([]);
   const [negotiationOffers, setNegotiationOffers] = useState<Record<string, ContractOffer>>({});
-  const [activeNeg, setActiveNeg] = useState<NegotiationState | null>(null);
+  const [negMap, setNegMap] = useState<Record<string, NegotiationState>>({});
+  const [openOfferId, setOpenOfferId] = useState<string | null>(null);
+  const activeNeg = openOfferId ? negMap[openOfferId] ?? null : null;
   const [negNotice, setNegNotice] = useState<string | null>(null);
   const [terms, setTerms] = useState<NegotiationTerms>({
     salaryBoostPct: 10,
@@ -124,6 +126,18 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
     rawOffers.length === 1 && rawOffers[0].id.endsWith('_cont') && state.player.contractYearsLeft > 1;
 
   const openNegotiation = (offer: ContractOffer) => {
+    const existing = negMap[offer.id];
+    if (existing) {
+      setTerms({
+        salaryBoostPct: 10,
+        years: Math.max(1, Math.min(3, existing.currentOffer.years)) as 1 | 2 | 3,
+        exitClause: Boolean(existing.currentOffer.hasExitClause ?? existing.currentOffer.targetPosition <= 5),
+        role: existing.currentOffer.role,
+      });
+      setOpenOfferId(offer.id);
+      setNegNotice(null);
+      return;
+    }
     const base = rawOffers.find((o) => o.id === offer.id) ?? offer;
     const initMood: NegotiationMood =
       playerRank <= 3 ? 'animado' : offer.carRating >= 88 ? 'frio' : 'neutro';
@@ -133,7 +147,7 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
       exitClause: Boolean(offer.hasExitClause ?? offer.targetPosition <= 5),
       role: offer.role,
     });
-    setActiveNeg({
+    const fresh: NegotiationState = {
       offerId: offer.id,
       round: 0,
       maxRounds: 3,
@@ -142,7 +156,9 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
       baseOffer: base,
       currentOffer: offer,
       history: [],
-    });
+    };
+    setNegMap((prev) => ({ ...prev, [offer.id]: fresh }));
+    setOpenOfferId(offer.id);
     setNegNotice(null);
   };
 
@@ -166,39 +182,42 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
     };
 
     if (evalRes.outcome === 'accepted') {
-      setNegotiationOffers((prev) => ({ ...prev, [activeNeg.offerId]: evalRes.updatedOffer }));
-      setSelectedOfferId(activeNeg.offerId);
-      setActiveNeg({
+      const updatedNeg: NegotiationState = {
         ...activeNeg,
         round: nextRound,
         status: 'accepted',
         mood: 'animado',
         currentOffer: evalRes.updatedOffer,
         history: [...activeNeg.history, nextEntry],
-      });
+      };
+      setNegotiationOffers((prev) => ({ ...prev, [activeNeg.offerId]: evalRes.updatedOffer }));
+      setSelectedOfferId(activeNeg.offerId);
+      setNegMap((prev) => ({ ...prev, [activeNeg.offerId]: updatedNeg }));
     } else if (evalRes.outcome === 'rejected') {
-      setRemovedOfferIds((prev) =>
-        prev.includes(activeNeg.offerId) ? prev : [...prev, activeNeg.offerId]
-      );
-      if (selectedOfferId === activeNeg.offerId) setSelectedOfferId(null);
-      setActiveNeg({
+      const updatedNeg: NegotiationState = {
         ...activeNeg,
         round: nextRound,
         status: 'rejected',
         mood: 'frio',
         history: [...activeNeg.history, nextEntry],
-      });
-      setNegNotice(`${activeNeg.baseOffer.teamName} retirou a proposta da mesa.`);
+      };
+      setRemovedOfferIds((prev) =>
+        prev.includes(activeNeg.offerId) ? prev : [...prev, activeNeg.offerId]
+      );
+      if (selectedOfferId === activeNeg.offerId) setSelectedOfferId(null);
+      setNegMap((prev) => ({ ...prev, [activeNeg.offerId]: updatedNeg }));
+      setNegNotice(`${activeNeg.baseOffer.teamName} retirou a proposta da mesa e voltou a sondar outros pilotos.`);
     } else {
-      setNegotiationOffers((prev) => ({ ...prev, [activeNeg.offerId]: evalRes.updatedOffer }));
-      setActiveNeg({
+      const updatedNeg: NegotiationState = {
         ...activeNeg,
         round: nextRound,
         status: 'open',
         mood: evalRes.mood,
         currentOffer: evalRes.updatedOffer,
         history: [...activeNeg.history, nextEntry],
-      });
+      };
+      setNegotiationOffers((prev) => ({ ...prev, [activeNeg.offerId]: evalRes.updatedOffer }));
+      setNegMap((prev) => ({ ...prev, [activeNeg.offerId]: updatedNeg }));
     }
   };
 
@@ -476,7 +495,7 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
             <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
-                onClick={() => setActiveNeg(null)}
+                onClick={() => setOpenOfferId(null)}
                 className="min-h-[44px] min-w-[44px] rounded-lg bg-white/5 hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
                 aria-label="Voltar às propostas"
               >
@@ -657,13 +676,22 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
                 if (activeNeg.status === 'open') {
                   handleDeclineOffer(activeNeg.offerId, activeNeg.currentOffer.teamName);
                 }
-                setActiveNeg(null);
+                setOpenOfferId(null);
               }}
               className="min-h-[48px] px-5 rounded-lg bg-white/10 hover:bg-white/15 active:scale-[0.97] text-slate-200 text-sm font-semibold flex items-center gap-2 cursor-pointer"
             >
               <X className="w-4 h-4" />
               {activeNeg.status === 'open' ? 'Recusar Proposta' : 'Voltar às Propostas'}
             </button>
+            {activeNeg.status === 'open' && visibleOffers.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setOpenOfferId(null)}
+                className="min-h-[48px] px-4 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 text-sm font-semibold cursor-pointer"
+              >
+                Comparar outras ({visibleOffers.length - 1})
+              </button>
+            )}
 
             <div className="flex flex-wrap items-center gap-2.5 ml-auto">
               {activeNeg.status === 'open' && (
@@ -771,6 +799,20 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
                       </div>
                     )}
 
+                    {offer.isPreContract && (
+                      <div className="inline-block text-xs font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 mb-2">
+                        Pré-contrato assinado
+                      </div>
+                    )}
+
+                    {negMap[offer.id] && (
+                      <div className={`inline-block text-xs font-bold px-2 py-0.5 rounded border mb-2 ml-1.5 ${MOOD_META[negMap[offer.id].mood].cls}`}>
+                        {negMap[offer.id].status === 'accepted'
+                          ? 'Acordo pronto!'
+                          : `Negociando R${negMap[offer.id].round}/${negMap[offer.id].maxRounds} · ${MOOD_META[negMap[offer.id].mood].label}`}
+                      </div>
+                    )}
+
                     {offer.isReserve && (
                       <div className="inline-block text-xs font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-white/[0.08] text-white border border-white/20 mb-2">
                         Piloto de Testes / Reserva
@@ -814,7 +856,7 @@ export const SeasonEndAndContracts: React.FC<SeasonEndAndContractsProps> = ({
                         className="flex-1 min-h-[44px] px-3 rounded-lg bg-white/12 hover:bg-white/20 active:scale-[0.97] text-xs font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <Handshake className="w-4 h-4" style={{ color: offer.teamColor }} />
-                        Negociar
+                        {negMap[offer.id] ? 'Retomar Negociação' : 'Negociar'}
                       </button>
                       <button
                         type="button"

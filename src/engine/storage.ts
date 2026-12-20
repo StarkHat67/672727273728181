@@ -227,7 +227,16 @@ export function migrateCareerState(state: CareerState): CareerState {
     newsFeed: Array.isArray(state.newsFeed) ? state.newsFeed : [],
     socialFeed: Array.isArray(state.socialFeed) ? state.socialFeed.slice(0, 60) : [],
     activeRumors: Array.isArray(state.activeRumors) ? state.activeRumors : [],
+    preContracts: Array.isArray(state.preContracts) ? state.preContracts : [],
+    transferLog: Array.isArray(state.transferLog) ? state.transferLog.slice(0, 40) : [],
+    playerPreContractOffer: state.playerPreContractOffer ?? null,
+    signedPlayerPreContract: state.signedPlayerPreContract ?? null,
     midSeasonRumorsYear: state.midSeasonRumorsYear,
+    midSeasonTransferDoneYear: state.midSeasonTransferDoneYear,
+    midSeasonWindowStep:
+      typeof state.midSeasonWindowStep === 'number' && Number.isFinite(state.midSeasonWindowStep)
+        ? state.midSeasonWindowStep
+        : 0,
     lowPopStreak: typeof state.lowPopStreak === 'number' ? state.lowPopStreak : 0,
     permanentMoralBonus: typeof state.permanentMoralBonus === 'number' ? state.permanentMoralBonus : 0,
     personalSponsor: state.personalSponsor ?? null,
