@@ -167,6 +167,10 @@ export function migrateCareerState(state: CareerState): CareerState {
     saveVersion: CURRENT_SAVE_VERSION,
     player: {
       ...state.player,
+      xp:
+        typeof state.player.xp === 'number' && Number.isFinite(state.player.xp)
+          ? Math.max(0, Math.round(state.player.xp))
+          : 0,
       helmet: {
         ...state.player.helmet,
         visorStyle: state.player.helmet?.visorStyle ?? 'espelhada',

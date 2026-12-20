@@ -27,11 +27,16 @@ import {
   getSkillUpgradeCost,
   getTeamStandings,
   getTierSkillCap,
-  getXpBankCap,
   isSprintWeekend,
 } from '../engine/careerEngine';
 import { getRaceLaps } from '../engine/raceEngine';
-import { CareerState, CarComponentId, CarUpgrades, DevelopmentRisk, MainTab, SkillKey, TeamFacilities } from '../types/game';
+import {
+  NEWS_EVENT_META,
+  RIVAL_STAGE_META,
+  getRivalBehaviorModifiers,
+  getSeasonStorylineSnapshot,
+} from '../engine/pressAndRivalry';
+import { CareerState, CarComponentId, CarDeptKey, CarUpgrades, DevelopmentRisk, MainTab, NewsEventType, SkillKey, TeamFacilities } from '../types/game';
 import { CarDevelopmentView } from './CarDevelopmentView';
 import { HelmetSVG } from './HelmetSVG';
 import { TeamBadge } from './TeamBadge';
@@ -45,6 +50,9 @@ interface SecondaryViewProps {
   onStartComponentDev?: (componentId: CarComponentId, scope: DevelopmentRisk, shareWithMate: boolean) => void;
   onRushOrder?: (orderId: string) => void;
   onCancelOrder?: (orderId: string) => void;
+  onInvestDepartment?: (dept: CarDeptKey) => void;
+  onRevertCorrelation?: (componentId: CarComponentId) => void;
+  onReworkCorrelation?: (componentId: CarComponentId) => void;
   onSetNextGenFocus?: (focusPct: number) => void;
   onInvestNextGen?: (mode: 'budget' | 'rp') => void;
   onUpgradeFacility: (fac: keyof TeamFacilities) => void;
@@ -67,6 +75,9 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
   onStartComponentDev,
   onRushOrder,
   onCancelOrder,
+  onInvestDepartment,
+  onRevertCorrelation,
+  onReworkCorrelation,
   onSetNextGenFocus,
   onInvestNextGen,
   onUpgradeFacility,
@@ -83,6 +94,9 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
   const [standingsMode, setStandingsMode] = useState<'DRIVERS' | 'TEAMS' | 'GRID'>('DRIVERS');
   const [achFilter, setAchFilter] = useState<'TODOS' | 'DESBLOQUEADOS'>('TODOS');
   const [calendarSubTab, setCalendarSubTab] = useState<'CALENDAR' | 'RESULTS'>('CALENDAR');
+  const [newsFilter, setNewsFilter] = useState<
+    'ALL' | 'CORRIDA' | 'CAMPEONATO' | 'CRISES' | 'MERCADO' | 'INTERNA' | 'RIVALIDADE'
+  >('ALL');
   const [riskyUpgrade, setRiskyUpgrade] = useState(false);
   const [shareUpgrade, setShareUpgrade] = useState(true);
 
@@ -549,210 +563,497 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
 
   // ==================== NOTÍCIAS, PERFIL & RIVAL ====================
   if (tab === 'news') {
+    const storyline = getSeasonStorylineSnapshot(state, driverStandings);
+    const rivalMods = getRivalBehaviorModifiers(state.rival);
+    const rivalStageMeta = RIVAL_STAGE_META[rivalMods.stage];
+
+    const matchesFilter = (item: CareerState['newsFeed'][number]) => {
+      if (newsFilter === 'ALL') return true;
+      const et = item.eventType;
+      if (newsFilter === 'CORRIDA') {
+        return et === 'corrida' || et === 'vitoria_inesperada' || et === 'abandono' || (!et && item.category === 'Corrida');
+      }
+      if (newsFilter === 'CAMPEONATO') return et === 'campeonato';
+      if (newsFilter === 'CRISES') return et === 'crise' || et === 'sequencia_negativa' || et === 'abandono';
+      if (newsFilter === 'MERCADO') return et === 'transferencia' || (!et && item.category === 'Mercado');
+      if (newsFilter === 'INTERNA') return et === 'disputa_interna';
+      if (newsFilter === 'RIVALIDADE') return et === 'rivalidade';
+      return true;
+    };
+
+    const uniqueNewsFeed = (() => {
+      const seen = new Set<string>();
+      return state.newsFeed.filter((item) => {
+        if (seen.has(item.id)) return false;
+        seen.add(item.id);
+        return true;
+      });
+    })();
+    const uniqueRumors = (() => {
+      const seen = new Set<string>();
+      return (state.activeRumors ?? []).filter((rm) => {
+        if (seen.has(rm.id)) return false;
+        seen.add(rm.id);
+        return true;
+      });
+    })();
+
+    const filteredNews = uniqueNewsFeed.filter(matchesFilter);
+    const leadStory =
+      newsFilter === 'ALL'
+        ? filteredNews.find((n) => n.severity === 'breaking' || n.highlight) ?? filteredNews[0]
+        : null;
+    const listNews = leadStory
+      ? filteredNews.filter((n) => n.id !== leadStory.id)
+      : filteredNews;
+
+    const getEventMeta = (et: NewsEventType | undefined, category: string) => {
+      if (et && NEWS_EVENT_META[et]) return NEWS_EVENT_META[et];
+      if (category === 'Mercado') return NEWS_EVENT_META.transferencia;
+      if (category === 'Corrida') return NEWS_EVENT_META.corrida;
+      if (category === 'Regulamento') return NEWS_EVENT_META.regulamento;
+      return NEWS_EVENT_META.bastidores;
+    };
+
     return (
-      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pb-6 grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-4 space-y-4">
-          <div className="apex-hero-card p-5">
-            <div className="flex items-center gap-4 mb-4">
-              <HelmetSVG helmet={state.player.helmet} number={state.player.number} size={74} />
-              <div className="min-w-0">
-                <h3 className="font-display text-2xl font-bold text-white truncate">{state.player.name}</h3>
-                <p className="text-xs text-slate-300">
-                  {state.player.flag} {state.player.nationality} · {state.player.age} anos · {state.player.personality}
-                </p>
-                <p className="text-sm font-semibold text-emerald-400 mt-1 font-mono-num">
-                  Patrimônio:{' '}
-                  {state.player.balance >= 1000
-                    ? `US$ ${(state.player.balance / 1000).toFixed(1).replace('.', ',')}M`
-                    : `US$ ${state.player.balance.toLocaleString('pt-BR')}k`}
-                </p>
-              </div>
+      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pb-6 space-y-4">
+        {/* Live Championship Storyline Context Strip */}
+        <div className="bg-[#0D1017] border border-white/[0.1] rounded-xl px-4 py-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              {storyline.titleHeadline}
             </div>
-
-            {state.rival && (() => {
-              const arcChapter = state.rival.arcChapter ?? 'provocacao';
-              const arcMeta = RIVAL_ARC_META[arcChapter];
-              return (
-                <div className="p-4 rounded-xl bg-white/[0.04] border border-white/10 space-y-2">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-xs font-bold flex items-center gap-1.5" style={{ color: team.primaryColor }}>
-                      <Flame className="w-4 h-4" />
-                      {state.rival.arcIsProtege ? 'Rivalidade Mentor vs Pupilo' : 'Rivalidade Ativa'}
-                    </span>
-                    <span className="font-mono-num text-xs text-white font-bold">{state.rival.intensity}/100</span>
-                  </div>
-                  <div className="text-base font-bold text-white">{state.rival.name}</div>
-                  <div className="text-xs font-semibold" style={{ color: arcMeta.color }}>
-                    {arcMeta.label}
-                  </div>
-                  <p className="text-xs text-slate-400">{arcMeta.shortDesc}</p>
-                  <div className="text-xs text-slate-300">
-                    Mano a mano: Você {state.rival.playerWinsH2H} x {state.rival.rivalWinsH2H} Rival
-                  </div>
-                  <p className="text-sm italic text-slate-300">"{state.rival.lastQuote}"</p>
-
-                  {state.rival.arcResolution && (
-                    <div
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold ${
-                        state.rival.arcResolution === 'respeito'
-                          ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                          : 'bg-white/[0.08] text-red-300 border border-white/20'
-                      }`}
-                    >
-                      {state.rival.arcResolution === 'respeito'
-                        ? 'Desfecho: Respeito Mútuo (+5 Moral perm.)'
-                        : 'Desfecho: Guerra Declarada (+Pop. / Duelos intensos)'}
-                    </div>
-                  )}
-
-                  {arcChapter === 'desfecho' && !state.rival.arcResolution && onResolveRivalArc && (
-                    <div className="pt-2 space-y-2 border-t border-white/10">
-                      <span className="text-xs font-semibold text-white block">Escolha o desfecho do arco:</span>
-                      <button
-                        type="button"
-                        onClick={() => onResolveRivalArc('respeito')}
-                        className="w-full min-h-[44px] px-3 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-xs font-bold text-emerald-200 active:scale-[0.97] cursor-pointer"
-                      >
-                        Respeito Mútuo (+5 Moral perm.)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onResolveRivalArc('guerra')}
-                        className="w-full min-h-[44px] px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.08] border border-white/20 text-xs font-bold text-red-300 active:scale-[0.97] cursor-pointer"
-                      >
-                        Guerra Declarada (+Pop. / Duelos)
-                      </button>
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
-          </div>
-
-          <div className="pt-4 border-t border-white/[0.09]">
-            <h4 className="text-xs font-medium text-slate-400 mb-3">
-              Atributos do Piloto
-            </h4>
-            <div className="grid grid-cols-2 gap-2.5">
-              {(
-                [
-                  ['reputacao', 'Reputação', `${state.player.stats.reputacao}`],
-                  ['popularidade', 'Popularidade', `${state.player.stats.popularidade ?? 30}`],
-                  ['moral', 'Moral', `${state.player.stats.moral}%`],
-                  ['confiancaEngenheiro', 'Engenheiro', `${state.player.stats.confiancaEngenheiro}%`],
-                  ['relacaoEquipe', 'Equipe', `${state.player.stats.relacaoEquipe}%`],
-                  ['formaFisica', 'Físico', `${state.player.stats.formaFisica}%`],
-                  ['foco', 'Foco', `${state.player.stats.foco}%`],
-                ] as const
-              ).map(([key, label, val]) => (
-                <div key={key} className="p-2.5 rounded-lg bg-white/[0.03]" title={STAT_TOOLTIPS[key]}>
-                  <span className="text-xs text-slate-400 block">{label}</span>
-                  <span className="font-mono-num text-sm font-bold text-white">{val}</span>
-                </div>
-              ))}
+            <div className="text-sm font-bold text-white truncate mt-0.5 font-mono-num">
+              {storyline.titleGapText}
             </div>
           </div>
-
-          <div className="pt-4 border-t border-white/[0.09]">
-            <h4 className="text-xs font-medium text-slate-400 mb-3">
-              Traços &amp; Perks Desbloqueados
-            </h4>
-            <div className="divide-y divide-white/[0.08]">
-              {state.player.traits.map((tr) => (
-                <div key={tr} className="py-2.5 first:pt-0 last:pb-0">
-                  <div className="text-sm font-bold text-white">{tr}</div>
-                  <div className="text-xs text-slate-300 mt-0.5">
-                    {TRAIT_DESCRIPTIONS[tr] ?? 'Traço especial de carreira.'}
-                  </div>
-                </div>
-              ))}
+          <div className="min-w-0 sm:border-l sm:border-white/[0.08] sm:pl-3">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              Momento &amp; Sequência
+            </div>
+            <div className="text-sm font-semibold text-slate-100 truncate mt-0.5">
+              {storyline.playerStreakText ?? storyline.crisisTeamText ?? `Etapa ${Math.max(1, state.round)} · ${state.tier}`}
+            </div>
+          </div>
+          <div className="min-w-0 sm:border-l sm:border-white/[0.08] sm:pl-3">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              Rivalidade em Pista
+            </div>
+            <div className="text-sm font-semibold text-white truncate mt-0.5">
+              {state.rival
+                ? `${state.rival.name} · ${rivalStageMeta.label}`
+                : 'Nenhuma rivalidade ativa'}
             </div>
           </div>
         </div>
 
-        <div className="lg:col-span-8 space-y-4">
-          {state.activeRumors && state.activeRumors.length > 0 && (
-            <div className="pt-4 border-t border-white/[0.09]">
-              <h3 className="text-xs font-medium text-slate-400 mb-3">
-                Rumores de Transferência ({state.activeRumors.length})
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {state.activeRumors.map((rm) => {
-                  const kindLabel =
-                    rm.kind === 'player_interest'
-                      ? 'Interesse em você'
-                      : rm.kind === 'veteran_retire'
-                        ? 'Aposentadoria'
-                        : rm.kind === 'midseason_swap'
-                          ? 'Troca no meio da temporada'
-                          : rm.kind === 'bidding_war'
-                            ? 'Disputa entre equipes'
-                            : rm.kind === 'academy_promo'
-                              ? 'Promoção de academia'
-                              : rm.kind === 'hot_seat'
-                                ? 'Assento em risco'
-                                : 'Mercado IA';
-                  return (
-                    <div key={rm.id} className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
-                      <div className="flex items-center justify-between gap-2 text-xs mb-1">
-                        <span className="font-semibold text-white">{kindLabel}</span>
-                        <span className="text-slate-400 font-mono-num">
-                          {typeof rm.confidencePct === 'number' ? `${rm.confidencePct}% · ` : ''}
-                          <span className="capitalize">{rm.status}</span>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* LEFT: Driver Profile + Evolved Multi-Season Rivalry Dossier */}
+          <div className="lg:col-span-4 space-y-4">
+            <div className="apex-hero-card p-5 space-y-4">
+              <div className="flex items-center gap-4">
+                <HelmetSVG helmet={state.player.helmet} number={state.player.number} size={74} />
+                <div className="min-w-0">
+                  <h3 className="font-display text-2xl font-bold text-white truncate">{state.player.name}</h3>
+                  <p className="text-xs text-slate-300">
+                    {state.player.flag} {state.player.nationality} · {state.player.age} anos · {state.player.personality}
+                  </p>
+                  <p className="text-sm font-semibold text-emerald-400 mt-1 font-mono-num">
+                    Patrimônio:{' '}
+                    {state.player.balance >= 1000
+                      ? `US$ ${(state.player.balance / 1000).toFixed(1).replace('.', ',')}M`
+                      : `US$ ${state.player.balance.toLocaleString('pt-BR')}k`}
+                  </p>
+                </div>
+              </div>
+
+              {state.rival && (() => {
+                const arcChapter = state.rival.arcChapter ?? 'provocacao';
+                const arcMeta = RIVAL_ARC_META[arcChapter];
+                const seasonsActive = state.rival.seasonsActive ?? 1;
+                const streak = state.rival.streakCount ?? 0;
+                const streakLabel =
+                  streak >= 2 && state.rival.streakHolder
+                    ? state.rival.streakHolder === 'player'
+                      ? `${streak} seguidas a seu favor`
+                      : `${streak} seguidas para o rival`
+                    : null;
+
+                return (
+                  <div className="p-4 rounded-xl bg-[#0C1018] border border-white/[0.1] space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <span
+                          className="text-xs font-bold flex items-center gap-1.5"
+                          style={{ color: rivalStageMeta.color }}
+                        >
+                          <Flame className="w-4 h-4 shrink-0" />
+                          {state.rival.arcIsProtege ? 'Mentor vs Pupilo' : `Rivalidade ${rivalStageMeta.label}`}
                         </span>
+                        <div className="font-display text-2xl font-extrabold text-white leading-tight mt-0.5 truncate">
+                          {state.rival.name}
+                        </div>
+                        <div className="text-[11px] text-slate-400 font-mono-num">
+                          Temporada {seasonsActive} · {state.rival.incidents} incidente(s)
+                        </div>
                       </div>
-                      <div className="text-sm font-bold text-white leading-snug">{rm.headline}</div>
-                      <p className="text-xs text-slate-300 mt-1 leading-relaxed">{rm.summary}</p>
-                      {rm.reason && (
-                        <p className="text-[11px] text-slate-400 mt-1.5 leading-snug border-t border-white/[0.06] pt-1.5">
-                          Motivo: {rm.reason}
-                        </p>
+                      <div className="text-right shrink-0">
+                        <div className="font-mono-num text-base font-extrabold text-white leading-none">
+                          {state.rival.intensity}
+                          <span className="text-xs text-slate-500 font-semibold">/100</span>
+                        </div>
+                        <div className="text-[10px] text-slate-500 uppercase tracking-wider mt-0.5">Tensão</div>
+                      </div>
+                    </div>
+
+                    {/* Intensity bar */}
+                    <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${Math.max(4, Math.min(100, state.rival.intensity))}%`,
+                          backgroundColor: rivalStageMeta.color,
+                        }}
+                      />
+                    </div>
+
+                    {/* H2H + Streak */}
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-mono-num font-bold text-slate-100">
+                        H2H: Você {state.rival.playerWinsH2H} x {state.rival.rivalWinsH2H}
+                      </span>
+                      {streakLabel && (
+                        <span
+                          className={`font-semibold text-[11px] ${
+                            state.rival.streakHolder === 'player' ? 'text-emerald-400' : 'text-amber-300'
+                          }`}
+                        >
+                          {streakLabel}
+                        </span>
                       )}
                     </div>
+
+                    {/* Active On-Track Behavior Impact */}
+                    {rivalMods.summaryTags.length > 0 && (
+                      <div className="pt-2 border-t border-white/[0.07] space-y-1">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                          Efeito real no comportamento em pista
+                        </div>
+                        <div className="text-xs font-mono-num text-slate-200 leading-relaxed">
+                          {rivalMods.summaryTags.join(' · ')}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Current Narrative Arc */}
+                    <div className="pt-2 border-t border-white/[0.07] space-y-1">
+                      <div className="text-xs font-bold" style={{ color: arcMeta.color }}>
+                        {arcMeta.label}
+                      </div>
+                      <p className="text-xs text-slate-400 leading-snug">{arcMeta.shortDesc}</p>
+                      <p className="text-xs italic text-slate-200 pt-1">“{state.rival.lastQuote}”</p>
+                    </div>
+
+                    {state.rival.arcResolution && (
+                      <div
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold ${
+                          state.rival.arcResolution === 'respeito'
+                            ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                            : 'bg-red-500/15 text-red-200 border border-red-500/30'
+                        }`}
+                      >
+                        {state.rival.arcResolution === 'respeito'
+                          ? 'Desfecho: Respeito Mútuo (+5 Moral perm.)'
+                          : 'Desfecho: Guerra Declarada (+Pop. / Duelos intensos)'}
+                      </div>
+                    )}
+
+                    {arcChapter === 'desfecho' && !state.rival.arcResolution && onResolveRivalArc && (
+                      <div className="pt-2 space-y-2 border-t border-white/10">
+                        <span className="text-xs font-semibold text-white block">Escolha o desfecho do arco:</span>
+                        <button
+                          type="button"
+                          onClick={() => onResolveRivalArc('respeito')}
+                          className="w-full min-h-[44px] px-3 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-xs font-bold text-emerald-200 active:scale-[0.97] cursor-pointer"
+                        >
+                          Respeito Mútuo (+5 Moral perm.)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onResolveRivalArc('guerra')}
+                          className="w-full min-h-[44px] px-3 rounded-lg bg-red-600/20 hover:bg-red-600/30 border border-red-500/40 text-xs font-bold text-red-200 active:scale-[0.97] cursor-pointer"
+                        >
+                          Guerra Declarada (+Pop. / Duelos)
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Multi-season Rivalry History */}
+                    {state.rival.history && state.rival.history.length > 0 && (
+                      <div className="pt-2 border-t border-white/[0.07] space-y-1.5">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                          Histórico de temporadas
+                        </div>
+                        <div className="space-y-1">
+                          {state.rival.history.slice(-3).reverse().map((h) => (
+                            <div
+                              key={`${h.year}-${h.tier}`}
+                              className="flex items-center justify-between gap-2 text-[11px] font-mono-num text-slate-300"
+                            >
+                              <span>
+                                {h.year} · {h.tier}
+                              </span>
+                              <span className="font-bold text-white">
+                                {h.playerWins}x{h.rivalWins}
+                                {h.resolution ? ` · ${h.resolution === 'guerra' ? 'Guerra' : 'Respeito'}` : ''}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div className="pt-4 border-t border-white/[0.09]">
+              <h4 className="text-xs font-medium text-slate-400 mb-3">
+                Atributos do Piloto
+              </h4>
+              <div className="grid grid-cols-2 gap-2.5">
+                {(
+                  [
+                    ['reputacao', 'Reputação', `${state.player.stats.reputacao}`],
+                    ['popularidade', 'Popularidade', `${state.player.stats.popularidade ?? 30}`],
+                    ['moral', 'Moral', `${state.player.stats.moral}%`],
+                    ['confiancaEngenheiro', 'Engenheiro', `${state.player.stats.confiancaEngenheiro}%`],
+                    ['relacaoEquipe', 'Equipe', `${state.player.stats.relacaoEquipe}%`],
+                    ['formaFisica', 'Físico', `${state.player.stats.formaFisica}%`],
+                    ['foco', 'Foco', `${state.player.stats.foco}%`],
+                  ] as const
+                ).map(([key, label, val]) => (
+                  <div key={key} className="p-2.5 rounded-lg bg-white/[0.03]" title={STAT_TOOLTIPS[key]}>
+                    <span className="text-xs text-slate-400 block">{label}</span>
+                    <span className="font-mono-num text-sm font-bold text-white">{val}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-white/[0.09]">
+              <h4 className="text-xs font-medium text-slate-400 mb-3">
+                Traços &amp; Perks Desbloqueados
+              </h4>
+              <div className="divide-y divide-white/[0.08]">
+                {state.player.traits.map((tr) => (
+                  <div key={tr} className="py-2.5 first:pt-0 last:pb-0">
+                    <div className="text-sm font-bold text-white">{tr}</div>
+                    <div className="text-xs text-slate-300 mt-0.5">
+                      {TRAIT_DESCRIPTIONS[tr] ?? 'Traço especial de carreira.'}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* RIGHT: Dynamic Press Newsroom + Transfer Rumors */}
+          <div className="lg:col-span-8 space-y-5">
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+                <div className="flex items-center gap-2.5">
+                  <Newspaper className="w-5 h-5" style={{ color: team.primaryColor }} />
+                  <h2 className="font-display text-3xl font-extrabold text-white tracking-tight">
+                    Imprensa do Paddock
+                  </h2>
+                </div>
+                <span className="text-xs font-mono-num text-slate-400">
+                  {filteredNews.length} matéria(s)
+                </span>
+              </div>
+
+              {/* Filter Chips */}
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-2 mb-3">
+                {(
+                  [
+                    ['ALL', 'Todas'],
+                    ['CORRIDA', 'Corridas'],
+                    ['CAMPEONATO', 'Título'],
+                    ['CRISES', 'Crises & DNFs'],
+                    ['INTERNA', 'Interna'],
+                    ['RIVALIDADE', 'Rivalidade'],
+                    ['MERCADO', 'Mercado'],
+                  ] as const
+                ).map(([id, label]) => {
+                  const active = newsFilter === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setNewsFilter(id)}
+                      className={`min-h-[38px] px-3 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-colors shrink-0 ${
+                        active
+                          ? 'bg-white text-[#08090C]'
+                          : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.1] hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
                   );
                 })}
               </div>
-            </div>
-          )}
 
-          <div className="pt-4 border-t border-white/[0.09]">
-          <div className="flex items-center gap-2.5 mb-4">
-            <Newspaper className="w-5 h-5" style={{ color: team.primaryColor }} />
-            <h2 className="font-display text-3xl font-medium text-white">Manchetes do Paddock</h2>
-          </div>
-
-          {state.newsFeed.length === 0 ? (
-            <div className="py-12 text-center flex flex-col items-center gap-3">
-              <Newspaper className="w-8 h-8 text-slate-400" />
-              <p className="text-sm text-slate-300">Nenhuma manchete registrada no paddock ainda.</p>
-              <button
-                type="button"
-                onClick={onStartRace}
-                className="min-h-[44px] px-5 rounded-lg text-sm font-semibold text-white active:scale-[0.97] cursor-pointer"
-                style={{ backgroundColor: team.primaryColor }}
-              >
-                Correr fim de semana
-              </button>
-            </div>
-          ) : (
-            <div className="divide-y divide-white/[0.08] max-h-[600px] overflow-y-auto pr-1">
-              {state.newsFeed.map((item) => (
-                <div
-                  key={item.id}
-                  className={`py-3.5 px-2 ${item.highlight ? 'bg-white/[0.04] rounded-lg px-3 my-1' : ''}`}
-                >
-                  <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-                    <span className="font-semibold" style={{ color: team.primaryColor }}>
-                      {item.category}
-                    </span>
-                    <span>{item.dateLabel}</span>
-                  </div>
-                  <h3 className="text-base font-bold text-white">{item.headline}</h3>
-                  <p className="text-sm text-slate-300 mt-1 leading-relaxed">{item.summary}</p>
+              {filteredNews.length === 0 ? (
+                <div className="py-12 rounded-xl bg-[#0D1017] border border-white/[0.08] text-center flex flex-col items-center gap-3 px-4">
+                  <Newspaper className="w-8 h-8 text-slate-500" />
+                  <p className="text-sm text-slate-300">
+                    {newsFilter === 'ALL'
+                      ? 'Nenhuma manchete registrada no paddock ainda.'
+                      : 'Nenhuma notícia nesta categoria até agora.'}
+                  </p>
+                  {newsFilter === 'ALL' ? (
+                    <button
+                      type="button"
+                      onClick={onStartRace}
+                      className="min-h-[44px] px-5 rounded-lg text-sm font-semibold text-white active:scale-[0.97] cursor-pointer"
+                      style={{ backgroundColor: team.primaryColor }}
+                    >
+                      Correr fim de semana
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setNewsFilter('ALL')}
+                      className="min-h-[40px] px-4 rounded-lg bg-white/10 text-xs font-bold text-white cursor-pointer"
+                    >
+                      Ver todas as notícias
+                    </button>
+                  )}
                 </div>
-              ))}
+              ) : (
+                <div className="space-y-3">
+                  {/* Lead Story Card */}
+                  {leadStory && (() => {
+                    const meta = getEventMeta(leadStory.eventType, leadStory.category);
+                    return (
+                      <article className="bg-[#121621] border border-white/[0.14] rounded-xl p-4 sm:p-5 relative overflow-hidden">
+                        <span
+                          className="absolute left-0 inset-y-0 w-1.5"
+                          style={{ backgroundColor: meta.accent }}
+                          aria-hidden="true"
+                        />
+                        <div className="pl-2 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className="font-display text-xs font-extrabold uppercase tracking-wider"
+                                style={{ color: meta.accent }}
+                              >
+                                {meta.label}
+                              </span>
+                              <span className="text-slate-600">·</span>
+                              <span className="text-slate-400 font-medium">
+                                {leadStory.outlet ?? 'Diário do Paddock'}
+                              </span>
+                            </div>
+                            <span className="font-mono-num text-slate-400">{leadStory.dateLabel}</span>
+                          </div>
+                          <h3 className="font-display text-2xl sm:text-3xl font-extrabold text-white leading-tight">
+                            {leadStory.headline}
+                          </h3>
+                          <p className="text-sm text-slate-200 leading-relaxed">{leadStory.summary}</p>
+                        </div>
+                      </article>
+                    );
+                  })()}
+
+                  {/* Article List */}
+                  <div className="bg-[#0D1017] border border-white/[0.09] rounded-xl divide-y divide-white/[0.07] max-h-[620px] overflow-y-auto">
+                    {listNews.map((item) => {
+                      const meta = getEventMeta(item.eventType, item.category);
+                      return (
+                        <article
+                          key={item.id}
+                          className="p-3.5 sm:p-4 relative hover:bg-white/[0.025] transition-colors"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-1">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: meta.accent }}
+                                aria-hidden="true"
+                              />
+                              <span
+                                className="font-display text-xs font-extrabold uppercase tracking-wider whitespace-nowrap"
+                                style={{ color: meta.accent }}
+                              >
+                                {meta.label}
+                              </span>
+                              {item.outlet && (
+                                <>
+                                  <span className="text-slate-600">·</span>
+                                  <span className="text-slate-400 truncate">{item.outlet}</span>
+                                </>
+                              )}
+                            </div>
+                            <span className="font-mono-num text-slate-500 whitespace-nowrap">
+                              {item.dateLabel}
+                            </span>
+                          </div>
+                          <h3 className="text-base font-bold text-white leading-snug">{item.headline}</h3>
+                          <p className="text-sm text-slate-300 mt-1 leading-relaxed">{item.summary}</p>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
-          )}
+
+            {uniqueRumors.length > 0 && (
+              <div className="pt-4 border-t border-white/[0.09]">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">
+                  Rumores de Transferência ({uniqueRumors.length})
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {uniqueRumors.map((rm) => {
+                    const kindLabel =
+                      rm.kind === 'player_interest'
+                        ? 'Interesse em você'
+                        : rm.kind === 'veteran_retire'
+                          ? 'Aposentadoria'
+                          : rm.kind === 'midseason_swap'
+                            ? 'Troca no meio da temporada'
+                            : rm.kind === 'bidding_war'
+                              ? 'Disputa entre equipes'
+                              : rm.kind === 'academy_promo'
+                                ? 'Promoção de academia'
+                                : rm.kind === 'hot_seat'
+                                  ? 'Assento em risco'
+                                  : 'Mercado IA';
+                    return (
+                      <div key={rm.id} className="p-3.5 rounded-xl bg-[#0D1017] border border-white/[0.09]">
+                        <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                          <span className="font-semibold text-purple-300">{kindLabel}</span>
+                          <span className="text-slate-400 font-mono-num">
+                            {typeof rm.confidencePct === 'number' ? `${rm.confidencePct}% · ` : ''}
+                            <span className="capitalize">{rm.status}</span>
+                          </span>
+                        </div>
+                        <div className="text-sm font-bold text-white leading-snug">{rm.headline}</div>
+                        <p className="text-xs text-slate-300 mt-1 leading-relaxed">{rm.summary}</p>
+                        {rm.reason && (
+                          <p className="text-[11px] text-slate-400 mt-1.5 leading-snug border-t border-white/[0.06] pt-1.5">
+                            Motivo: {rm.reason}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -775,6 +1076,9 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
             onStartComponentDev={onStartComponentDev}
             onRushOrder={onRushOrder}
             onCancelOrder={onCancelOrder}
+            onInvestDepartment={onInvestDepartment}
+            onRevertCorrelation={onRevertCorrelation}
+            onReworkCorrelation={onReworkCorrelation}
             onSetNextGenFocus={onSetNextGenFocus}
             onInvestNextGen={onInvestNextGen}
           />
@@ -1015,8 +1319,6 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
   // ==================== ÁRVORE DE HABILIDADES ====================
   if (tab === 'skills') {
     const tierCap = getTierSkillCap(state.tier);
-    const xpCap = getXpBankCap(state);
-    const bankFull = state.player.xp >= xpCap;
     const avgXpPerRace = getExpectedXpPerRace(state);
     return (
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pb-6 space-y-4">
@@ -1026,16 +1328,11 @@ export const SecondaryViews: React.FC<SecondaryViewProps> = ({
             <p className="text-sm font-light text-slate-300 mt-1">
               Teto na categoria {state.tier}: <strong className="text-white font-medium">Nv. {tierCap}/10</strong> · Ritmo atual: <strong className="text-white font-medium">~{avgXpPerRace} XP/corrida</strong> · Traço especial no Nv. 7.
             </p>
-            {bankFull && (
-              <p className="mt-2 inline-block px-3 py-1.5 rounded-lg bg-red-500/20 border border-red-500/40 text-sm font-medium text-red-200">
-                Gaste seu XP — banco cheio ({xpCap} XP). Excedente não acumula.
-              </p>
-            )}
           </div>
           <div className="px-4 py-2.5 rounded-lg bg-white/[0.05]">
-            <span className="text-xs text-slate-400 block">Banco de XP</span>
-            <span className={`font-display text-3xl font-medium font-mono-num ${bankFull ? 'text-red-300' : 'text-white'}`}>
-              {state.player.xp}/{xpCap} XP
+            <span className="text-xs text-slate-400 block">XP Acumulado</span>
+            <span className="font-display text-3xl font-medium font-mono-num text-white">
+              {state.player.xp.toLocaleString('pt-BR')} XP
             </span>
           </div>
         </div>

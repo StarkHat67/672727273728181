@@ -7,6 +7,7 @@ import {
   Flag,
   Flame,
   Gauge,
+  ListOrdered,
   Lock,
   Play,
   Radio,
@@ -15,6 +16,7 @@ import {
   Sparkles,
   Sun,
   Timer,
+  TrendingUp,
   Trophy,
   Volume2,
   VolumeX,
@@ -29,6 +31,7 @@ import {
   formatLapTime,
   generateWeatherForecast,
   getAutoPitStrategySummary,
+  getDefaultSimulationStrategy,
   getRaceLaps,
   getSetupDirectionalHints,
   getSetupFeedback,
@@ -38,6 +41,7 @@ import {
   RaceCarState,
   RaceToastPrompt,
   RadioPrompt,
+  resolveAutoPlayerLapDecision,
   simulateFullRaceFair,
   simulateQualifying,
   simulateSingleLap,
@@ -66,6 +70,11 @@ import {
   PaceMode,
   RaceWeekendResult,
   SetupFeedback,
+  SimPitStrategy,
+  SimRainReaction,
+  SimSafetyCarBehavior,
+  SimTyreMgmt,
+  SimulationStrategy,
   TireCompound,
   WeatherCondition,
   WeatherForecast,
@@ -74,7 +83,9 @@ import { PodiumCeremony } from './PodiumCeremony';
 import { PressConferenceModal, type PressDeltas } from './PressConferenceModal';
 import { TeamBadge } from './TeamBadge';
 import {
+  FLAG_UI_META,
   classifyFeedLine,
+  formatShortLapTime,
   type FeedFilter,
   type LapTimesRecord,
   type MobileBroadcastTab,
@@ -272,6 +283,9 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
   const lastInterruptLapRef = useRef(-999);
   const lastInterruptTimeRef = useRef(0);
   const [showSimConfirm, setShowSimConfirm] = useState(openSimulateConfirm);
+  const [simStrategy, setSimStrategy] = useState<SimulationStrategy>(() =>
+    getDefaultSimulationStrategy(state.tier, forecast.initialWeather, mainStartingCompound, false)
+  );
   const [simSummaryLines, setSimSummaryLines] = useState<string[] | null>(null);
   const [moralDelta, setMoralDelta] = useState(0);
   const [trustDelta, setTrustDelta] = useState(0);
@@ -868,6 +882,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
       weather: sprintWeather,
       playerSetup: carSetup,
       playerCompound: sprintCmp,
+      strategy: simStrategy,
       practiceBonus,
       seed: state.seed + state.year * 193 + state.round * 61,
     });
@@ -1318,44 +1333,39 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
       let autoPitStopSec: number | null = pendingPit?.stopSec ?? null;
       pendingPit = null;
 
-      if (!autoPitCompound && tierFeat.hasPitStop && pCar && !pCar.dnf && curFlag !== 'VERMELHA' && curLap < totalLaps - 1) {
-        const isDry = curWeather === 'SECO' || curWeather === 'SECANDO';
-        const wrongTires =
-          (curWeather === 'CHUVA_FORTE' && pCar.compound !== 'CHUVA') ||
-          (curWeather === 'GAROA' && pCar.compound !== 'INTER' && pCar.compound !== 'CHUVA') ||
-          (isDry && (pCar.compound === 'INTER' || pCar.compound === 'CHUVA'));
+      const skipStrat: SimulationStrategy = {
+        ...simStrategy,
+        startingCompound,
+        racePace: paceMode,
+        pitStrategy: isRunningSprint ? 'ZERO_STOP' : simStrategy.pitStrategy,
+      };
+      const decision =
+        pCar && !pCar.dnf
+          ? resolveAutoPlayerLapDecision({
+              pCar,
+              cars: curCars,
+              lap: curLap,
+              totalLaps,
+              circuit,
+              tier: state.tier,
+              weather: curWeather,
+              flag: curFlag,
+              strategy: skipStrat,
+              forecast: isRunningSprint ? undefined : forecast,
+              isSprint: isRunningSprint,
+              rng: rngRef.current,
+            })
+          : {
+              pitCompound: null,
+              pitTimeSec: null,
+              pace: paceMode,
+              ersMode,
+              fuelSave: false,
+            };
 
-        const dryUsed = new Set<TireCompound>(
-          (pCar.compoundsUsed ?? [pCar.compound]).filter(
-            (cmp) => cmp === 'MACIO' || cmp === 'MEDIO' || cmp === 'DURO'
-          )
-        );
-        const needsTwoCompound = tierFeat.hasTwoCompoundRule && isDry && dryUsed.size < 2;
-        const plannedTwoCompoundLap = needsTwoCompound && curLap >= Math.round(totalLaps * 0.52) && pCar.pitStops === 0;
-
-        if (
-          wrongTires ||
-          pCar.tyreHealth < 38 ||
-          (tierFeat.hasSafetyCar && curFlag === 'SC' && pCar.tyreHealth < 65 && pCar.pitStops === 0) ||
-          plannedTwoCompoundLap
-        ) {
-          const remaining = totalLaps - curLap;
-          if (curWeather === 'CHUVA_FORTE') {
-            autoPitCompound = 'CHUVA';
-          } else if (curWeather === 'GAROA') {
-            autoPitCompound = 'INTER';
-          } else if (tierFeat.hasTwoCompoundRule) {
-            const unusedDry = (['MACIO', 'MEDIO', 'DURO'] as TireCompound[]).filter((cmp) => !dryUsed.has(cmp));
-            const pool = unusedDry.length > 0 ? unusedDry : (['MACIO', 'MEDIO', 'DURO'] as TireCompound[]);
-            if (remaining <= 9 && pool.includes('MACIO')) autoPitCompound = 'MACIO';
-            else if (remaining <= 16 && pool.includes('MEDIO')) autoPitCompound = 'MEDIO';
-            else if (pool.includes('DURO')) autoPitCompound = 'DURO';
-            else autoPitCompound = pool[0];
-          } else {
-            autoPitCompound = remaining <= 6 ? 'MACIO' : 'DURO';
-          }
-          autoPitStopSec = 2.4;
-        }
+      if (!autoPitCompound && decision.pitCompound) {
+        autoPitCompound = decision.pitCompound;
+        autoPitStopSec = decision.pitTimeSec;
       }
 
       const res = simulateSingleLap({
@@ -1365,8 +1375,9 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
         circuit,
         weather: curWeather,
         flag: curFlag,
-        playerPace: paceMode,
-        playerErsMode: ersMode,
+        playerPace: decision.pace,
+        playerErsMode: decision.ersMode,
+        playerFuelSave: decision.fuelSave,
         playerTeam: team,
         playerState: state,
         pendingPitCompound: autoPitCompound,
@@ -1504,6 +1515,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
           weather: sprintWeather,
           playerSetup: carSetup,
           playerCompound: sprintCmp,
+          strategy: simStrategy,
           practiceBonus,
           seed: state.seed + state.year * 193 + state.round * 61,
         });
@@ -1535,7 +1547,8 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
       circuit,
       grid: gridToUse,
       weather: mainWeather,
-      startingCompound: mainStartingCompound,
+      startingCompound: simStrategy.startingCompound,
+      strategy: simStrategy,
       playerSetup: carSetup,
       practiceBonus,
       forecast,
@@ -2660,31 +2673,143 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
             </div>
           );
 
+          const fastestCar = fastestLapCarId
+            ? cars.find((c) => c.driverId === fastestLapCarId && !c.dnf && c.bestLapSec < 900)
+            : undefined;
+          const flagMeta = FLAG_UI_META[flag];
+          const feedAlertCount =
+            effectiveFeed.filter((e) => e.kind === 'RADIO' || e.kind === 'FLAG' || e.kind === 'INCIDENT').length +
+            pitLog.length;
+
           return (
             <div className="space-y-3 pb-36 lg:pb-6">
+              {/* F1 TV Live Broadcast Status Strip (always visible on mobile & desktop) */}
+              <div className="bg-[#0D1017] border border-white/[0.1] rounded-xl overflow-hidden">
+                <div className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                  {/* Left: Player live position & lap counter */}
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className="w-1.5 h-8 rounded-sm shrink-0"
+                        style={{ backgroundColor: team.primaryColor }}
+                        aria-hidden="true"
+                      />
+                      <div className="leading-none">
+                        <div className="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+                          {playerCar ? (playerCar.dnf ? 'OUT' : `P${playerCar.position}`) : '—'}
+                        </div>
+                      </div>
+                      {playerCar && !playerCar.dnf && playerCar.posDelta !== 0 && (
+                        <span
+                          className={`text-xs font-mono-num font-bold leading-none ${
+                            playerCar.posDelta > 0 ? 'text-emerald-400' : 'text-red-400'
+                          }`}
+                        >
+                          {playerCar.posDelta > 0 ? `▲${playerCar.posDelta}` : `▼${Math.abs(playerCar.posDelta)}`}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="h-6 w-px bg-white/[0.1] shrink-0" aria-hidden="true" />
+
+                    <div className="leading-tight min-w-0">
+                      <div className="text-[10px] font-semibold uppercase tracking-widest text-slate-400">
+                        Volta
+                      </div>
+                      <div className="font-mono-num text-sm sm:text-base font-extrabold text-white whitespace-nowrap">
+                        {lap}
+                        <span className="text-slate-500 font-semibold">/{totalLaps}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right: Flag badge + Purple Fastest Lap banner */}
+                  <div className="flex items-center gap-2 sm:gap-3 shrink-0 ml-auto">
+                    {fastestCar && (
+                      <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-500/12 border border-purple-400/30">
+                        <Timer className="w-3.5 h-3.5 text-purple-300 shrink-0" />
+                        <span className="font-display text-xs font-extrabold text-purple-200 tracking-wider uppercase whitespace-nowrap">
+                          VR {fastestCar.abbr}
+                        </span>
+                        <span className="font-mono-num text-xs font-bold text-white whitespace-nowrap">
+                          {formatShortLapTime(fastestCar.bestLapSec)}
+                        </span>
+                      </div>
+                    )}
+
+                    <div
+                      className="px-2.5 py-1.5 rounded-lg border flex items-center gap-1.5 whitespace-nowrap"
+                      style={{
+                        backgroundColor: flagMeta.bg,
+                        borderColor: flagMeta.border,
+                        color: flagMeta.text,
+                      }}
+                    >
+                      <Flag className="w-3.5 h-3.5 shrink-0" />
+                      <span className="font-display text-xs sm:text-sm font-extrabold tracking-wider uppercase">
+                        {flagMeta.shortLabel}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Mobile compact fastest-lap sub-bar */}
+                {fastestCar && (
+                  <div className="sm:hidden px-3.5 py-1 border-t border-white/[0.06] bg-purple-500/[0.08] flex items-center justify-between text-[11px]">
+                    <span className="font-display font-bold uppercase tracking-wider text-purple-200 flex items-center gap-1">
+                      <Timer className="w-3 h-3" />
+                      Volta Rápida · {fastestCar.abbr}
+                    </span>
+                    <span className="font-mono-num font-bold text-white">
+                      {formatShortLapTime(fastestCar.bestLapSec)}
+                    </span>
+                  </div>
+                )}
+
+                {/* Thin race progress rail */}
+                <div className="h-[3px] w-full bg-white/[0.06]">
+                  <div
+                    className="h-full transition-all duration-300"
+                    style={{
+                      width: `${Math.min(100, Math.max(0, (lap / Math.max(1, totalLaps)) * 100))}%`,
+                      backgroundColor: flag !== 'VERDE' ? flagMeta.accent : team.primaryColor,
+                    }}
+                  />
+                </div>
+              </div>
+
               {/* Mobile-first Broadcast Section Switcher */}
-              <div className="lg:hidden grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#0D1017] border border-white/[0.09]">
+              <div className="lg:hidden grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#0D1017] border border-white/[0.1]">
                 {(
                   [
-                    ['LIVE', 'Ao Vivo'],
-                    ['TOWER', 'Tabela'],
-                    ['CHARTS', 'Ritmo'],
-                    ['FEED', 'Rádio/Box'],
+                    ['LIVE', 'Ao Vivo', Gauge],
+                    ['TOWER', 'Tabela', ListOrdered],
+                    ['CHARTS', 'Ritmo', TrendingUp],
+                    ['FEED', 'Rádio/Box', Radio],
                   ] as const
-                ).map(([tabId, label]) => (
-                  <button
-                    key={tabId}
-                    type="button"
-                    onClick={() => setMobileBroadcastTab(tabId)}
-                    className={`min-h-[44px] rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
-                      mobileBroadcastTab === tabId
-                        ? 'bg-white text-[#08090C]'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+                ).map(([tabId, label, Icon]) => {
+                  const active = mobileBroadcastTab === tabId;
+                  return (
+                    <button
+                      key={tabId}
+                      type="button"
+                      onClick={() => setMobileBroadcastTab(tabId)}
+                      className={`min-h-[48px] px-1 rounded-lg text-[11px] font-bold transition-colors whitespace-nowrap cursor-pointer flex flex-col items-center justify-center gap-0.5 relative ${
+                        active
+                          ? 'bg-white text-[#08090C]'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="leading-none">{label}</span>
+                      {tabId === 'FEED' && feedAlertCount > 0 && !active && (
+                        <span className="absolute top-1.5 right-2 text-[10px] font-mono-num font-bold text-amber-300 leading-none">
+                          {feedAlertCount > 99 ? '99+' : feedAlertCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
 
               {/* Main Broadcast Grid */}
@@ -2705,10 +2830,14 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                     onSelectDriver={(id) =>
                       setSelectedDriverId((prev) => (prev === id ? playerCar?.driverId ?? null : id))
                     }
+                    onClearSelection={() => setSelectedDriverId(null)}
                     stintStartLap={stintStartLap}
                     fastestLapCarId={fastestLapCarId}
                     hasDrs={tierFeat.hasDrs}
                     hasPitStop={tierFeat.hasPitStop}
+                    pitLog={pitLog}
+                    flag={flag}
+                    accentColor={team.primaryColor}
                   />
                 </div>
 
@@ -2837,14 +2966,18 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                       onSelectDriver={(id) =>
                         setSelectedDriverId((prev) => (prev === id ? playerCar?.driverId ?? null : id))
                       }
+                      onClearSelection={() => setSelectedDriverId(null)}
                       teamPrimaryColor={team.primaryColor}
                       hasErs={tierFeat.hasErs}
+                      hasDrs={tierFeat.hasDrs}
+                      hasPitStop={tierFeat.hasPitStop}
                       isKart={tierFeat.isKart}
                       forecastHeadline={forecast.headline}
                       showForecast={!isRunningSprint}
                       lap={lap}
                       totalLaps={totalLaps}
                       stintAge={playerCar ? stintOf(playerCar.driverId) : 0}
+                      stintStartLap={stintStartLap}
                     >
                       {desktopControls}
                     </LiveTrackMap>
@@ -2855,9 +2988,21 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setMobileBroadcastTab('FEED')}
-                      className="lg:hidden w-full text-left bg-[#0D1017] border border-white/[0.09] rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer"
+                      className="lg:hidden w-full text-left bg-[#0D1017] border border-white/[0.1] rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer relative overflow-hidden"
                     >
-                      <div className="min-w-0 flex-1">
+                      <span
+                        className="absolute left-0 inset-y-0 w-1"
+                        style={{
+                          backgroundColor:
+                            latestRadioOrFlag.kind === 'RADIO'
+                              ? team.primaryColor
+                              : latestRadioOrFlag.kind === 'FLAG'
+                                ? FLAG_UI_META[latestRadioOrFlag.flagState ?? 'AMARELA'].accent
+                                : '#EF4444',
+                        }}
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0 flex-1 pl-1.5">
                         <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
                           {latestRadioOrFlag.kind === 'RADIO' ? (
                             <Radio className="w-3.5 h-3.5 text-slate-200 shrink-0" />
@@ -2866,18 +3011,24 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                           ) : (
                             <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0" />
                           )}
-                          <span className="truncate">
+                          <span className="truncate font-display text-xs font-bold uppercase tracking-wide text-white">
                             {latestRadioOrFlag.kind === 'RADIO'
                               ? `Rádio · ${latestRadioOrFlag.sender ?? 'Equipe'}`
                               : latestRadioOrFlag.kind === 'FLAG'
-                                ? 'Bandeira'
+                                ? FLAG_UI_META[latestRadioOrFlag.flagState ?? 'AMARELA'].shortLabel
                                 : 'Direção de Prova'}
                           </span>
                           <span className="font-mono-num text-slate-500">V{latestRadioOrFlag.lap}</span>
                         </div>
-                        <p className="text-xs text-slate-100 truncate mt-0.5">{latestRadioOrFlag.text}</p>
+                        <p className="text-xs text-slate-200 truncate mt-0.5 italic">
+                          {latestRadioOrFlag.kind === 'RADIO'
+                            ? `“${latestRadioOrFlag.text}”`
+                            : latestRadioOrFlag.text}
+                        </p>
                       </div>
-                      <span className="text-xs text-slate-400 font-semibold shrink-0">Ver</span>
+                      <span className="text-xs text-slate-300 font-bold shrink-0 px-2 py-1 rounded bg-white/[0.06]">
+                        Abrir
+                      </span>
                     </button>
                   )}
 
@@ -2898,6 +3049,9 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                         fastestLapCarId={fastestLapCarId}
                         hasDrs={tierFeat.hasDrs}
                         hasPitStop={tierFeat.hasPitStop}
+                        pitLog={pitLog}
+                        flag={flag}
+                        accentColor={team.primaryColor}
                         compactLimit={6}
                         onExpandAll={() => setMobileBroadcastTab('TOWER')}
                       />
@@ -2932,6 +3086,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                         pitLog={pitLog}
                         selectedDriverId={selectedDriverId}
                         totalLaps={totalLaps}
+                        hasPitStop={tierFeat.hasPitStop}
                       />
                     </div>
 
@@ -2942,7 +3097,7 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
                         filter={feedFilter}
                         onFilterChange={setFeedFilter}
                         hasPitStop={tierFeat.hasPitStop}
-                        maxHeightClass={mobileBroadcastTab === 'FEED' ? 'h-[420px] lg:h-[248px]' : 'h-[248px]'}
+                        maxHeightClass={mobileBroadcastTab === 'FEED' ? 'h-[430px] lg:h-[268px]' : 'h-[268px]'}
                       />
                     </div>
                   </div>
@@ -3534,46 +3689,212 @@ export const RaceWeekendView: React.FC<RaceWeekendViewProps> = ({
         </div>
       )}
 
-      {/* ==================== SHORT STRATEGY CONFIRMATION FOR SIMULATE RACE ==================== */}
+      {/* ==================== PRE-SIMULATION STRATEGY CONFIGURATION ==================== */}
       {showSimConfirm && (() => {
-        const strat = getAutoPitStrategySummary(circuit, state.tier, mainWeather, mainStartingCompound);
+        const strat = getAutoPitStrategySummary(
+          circuit,
+          state.tier,
+          mainWeather,
+          simStrategy.startingCompound,
+          simStrategy
+        );
+        const compoundChoices: TireCompound[] = ['MACIO', 'MEDIO', 'DURO', 'INTER', 'CHUVA'];
+        const pitChoices: { id: SimPitStrategy; label: string }[] = [
+          { id: 'AUTO', label: 'Auto' },
+          { id: 'ONE_STOP', label: '1 Parada' },
+          { id: 'TWO_STOP', label: '2 Paradas' },
+          { id: 'ZERO_STOP', label: '0 Paradas' },
+        ];
+        const paceChoices: { id: PaceMode; label: string }[] = [
+          { id: 'POUPAR', label: 'Poupar' },
+          { id: 'NORMAL', label: 'Normal' },
+          { id: 'ATACAR', label: 'Atacar' },
+        ];
+        const tyreChoices: { id: SimTyreMgmt; label: string }[] = [
+          { id: 'CONSERVADOR', label: 'Conserv.' },
+          { id: 'EQUILIBRADO', label: 'Equilibr.' },
+          { id: 'AGRESSIVO', label: 'Agressivo' },
+        ];
+        const scChoices: { id: SimSafetyCarBehavior; label: string }[] = [
+          { id: 'CONSERVADOR', label: 'Conserv.' },
+          { id: 'OPORTUNISTA', label: 'Oportun.' },
+          { id: 'AGRESSIVO', label: 'Agressivo' },
+        ];
+        const rainChoices: { id: SimRainReaction; label: string }[] = [
+          { id: 'ANTECIPADA', label: 'Antecip.' },
+          { id: 'IMEDIATA', label: 'Imediata' },
+          { id: 'ARRISCADA', label: 'Arriscada' },
+        ];
+
+        const btnClass = (active: boolean) =>
+          `min-h-[42px] px-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+            active
+              ? 'bg-white text-[#08090C] border-white'
+              : 'bg-white/[0.04] text-slate-300 border-white/10 hover:bg-white/10'
+          }`;
+
         return (
           <div
-            className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
             onClick={() => setShowSimConfirm(false)}
           >
             <div
               role="dialog"
               aria-modal="true"
-              className="apex-card max-w-md w-full p-5 sm:p-6 space-y-4 border border-white/20"
+              aria-labelledby="sim-strategy-title"
+              className="apex-card max-w-lg w-full p-5 sm:p-6 space-y-4 border border-white/20 my-auto max-h-[92vh] overflow-y-auto"
               onClick={(e) => e.stopPropagation()}
             >
               <div>
                 <span className="text-xs font-medium text-slate-400">
-                  Simulação Justa · {circuit.gpName}
+                  Simulação Oficial · {circuit.gpName} · {WEATHER_LABEL[mainWeather].text}
                 </span>
-                <h4 className="font-display text-2xl font-bold text-white mt-0.5">
-                  Confirmar estratégia automática?
+                <h4 id="sim-strategy-title" className="font-display text-2xl font-bold text-white mt-0.5">
+                  Configurar estratégia da simulação
                 </h4>
               </div>
+
+              <div className="space-y-3">
+                {/* Composto inicial */}
+                <div>
+                  <span className="text-xs font-medium text-slate-300 block mb-1.5">Composto inicial</span>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {compoundChoices.map((cmp) => {
+                      const active = simStrategy.startingCompound === cmp;
+                      return (
+                        <button
+                          key={cmp}
+                          type="button"
+                          onClick={() => {
+                            setMainStartingCompound(cmp);
+                            setSimStrategy((prev) => ({ ...prev, startingCompound: cmp }));
+                          }}
+                          className={btnClass(active)}
+                        >
+                          <span className="inline-flex items-center justify-center gap-1">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/30"
+                              style={{ backgroundColor: COMPOUND_META[cmp].color }}
+                            />
+                            {COMPOUND_META[cmp].short}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Estratégia de paradas */}
+                {tierFeat.hasPitStop && (
+                  <div>
+                    <span className="text-xs font-medium text-slate-300 block mb-1.5">Estratégia de paradas</span>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {pitChoices.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setSimStrategy((prev) => ({ ...prev, pitStrategy: opt.id }))}
+                          className={btnClass(simStrategy.pitStrategy === opt.id)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Ritmo de corrida */}
+                <div>
+                  <span className="text-xs font-medium text-slate-300 block mb-1.5">Ritmo de corrida</span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {paceChoices.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setSimStrategy((prev) => ({ ...prev, racePace: opt.id }))}
+                        className={btnClass(simStrategy.racePace === opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Gerenciamento de pneus */}
+                <div>
+                  <span className="text-xs font-medium text-slate-300 block mb-1.5">Gerenciamento de pneus</span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {tyreChoices.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setSimStrategy((prev) => ({ ...prev, tyreManagement: opt.id }))}
+                        className={btnClass(simStrategy.tyreManagement === opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Safety Car & Reação à chuva */}
+                {tierFeat.hasSafetyCar && (
+                  <div>
+                    <span className="text-xs font-medium text-slate-300 block mb-1.5">Comportamento sob Safety Car</span>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {scChoices.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setSimStrategy((prev) => ({ ...prev, safetyCarBehavior: opt.id }))}
+                          className={btnClass(simStrategy.safetyCarBehavior === opt.id)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {tierFeat.hasPitStop && (
+                  <div>
+                    <span className="text-xs font-medium text-slate-300 block mb-1.5">Reação à chuva</span>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {rainChoices.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setSimStrategy((prev) => ({ ...prev, rainReaction: opt.id }))}
+                          className={btnClass(simStrategy.rainReaction === opt.id)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div className="divide-y divide-white/[0.08] rounded-xl bg-white/[0.04] border border-white/10 text-sm">
-                <div className="flex items-center justify-between px-4 py-2.5">
-                  <span className="text-slate-400">Compostos</span>
+                <div className="flex items-center justify-between px-4 py-2">
+                  <span className="text-slate-400">Plano</span>
                   <span className="font-mono-num font-bold text-white">{strat.planLabel}</span>
                 </div>
-                <div className="flex items-center justify-between px-4 py-2.5">
+                <div className="flex items-center justify-between px-4 py-2">
                   <span className="text-slate-400">Janela de pit</span>
                   <span className="font-mono-num font-bold text-white">{strat.pitWindowLabel}</span>
                 </div>
-                <div className="flex items-center justify-between px-4 py-2.5">
+                <div className="flex items-center justify-between px-4 py-2">
                   <span className="text-slate-400">Recompensas</span>
                   <span className="font-semibold text-slate-200">XP/RP 70% · Pontos 100%</span>
                 </div>
               </div>
+
               <p className="text-xs text-slate-400">
-                Resultado pelo motor oficial sem bônus nem punição escondida. Sem bônus de duelo ou coletiva.
+                Mesmo motor, física, incidentes e confiabilidade da corrida manual — sem penalidade oculta.
                 {state.ironman ? ' No Ironman, fica registrado no seu legado.' : ''}
               </p>
+
               <div className="flex gap-2">
                 <button
                   type="button"

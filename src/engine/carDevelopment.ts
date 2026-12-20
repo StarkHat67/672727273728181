@@ -312,16 +312,63 @@ const SUCCESS_NOTES: Record<CarDeptKey, string[]> = {
 };
 
 const TEAM_DEPT_DNA: Record<string, Partial<Record<CarDeptKey, number>>> = {
-  f1_mclaren: { aero: 94, suspensao: 91, chassi: 89, motor: 87, confiabilidade: 88 },
-  f1_ferrari: { motor: 93, aero: 89, chassi: 88, suspensao: 85, confiabilidade: 82 },
-  f1_redbull: { aero: 93, chassi: 90, suspensao: 88, motor: 87, confiabilidade: 85 },
-  f1_mercedes: { motor: 92, confiabilidade: 93, aero: 84, suspensao: 82, chassi: 84 },
-  f1_aston: { confiabilidade: 86, motor: 86, aero: 80, chassi: 79, suspensao: 77 },
-  f1_alpine: { chassi: 81, aero: 79, suspensao: 78, motor: 73, confiabilidade: 76 },
-  f1_williams: { motor: 87, aero: 74, chassi: 75, suspensao: 73, confiabilidade: 79 },
-  f1_vcarb: { aero: 79, chassi: 80, suspensao: 81, motor: 80, confiabilidade: 78 },
-  f1_sauber: { confiabilidade: 78, motor: 76, aero: 72, chassi: 73, suspensao: 74 },
-  f1_haas: { motor: 85, confiabilidade: 75, aero: 76, chassi: 74, suspensao: 72 },
+  f1_mclaren: { aero: 95, suspensao: 92, chassi: 89, motor: 87, confiabilidade: 88 },
+  f1_ferrari: { motor: 94, aero: 89, chassi: 88, suspensao: 85, confiabilidade: 81 },
+  f1_redbull: { aero: 94, chassi: 90, suspensao: 86, motor: 87, confiabilidade: 85 },
+  f1_mercedes: { motor: 93, confiabilidade: 94, aero: 83, suspensao: 80, chassi: 84 },
+  f1_aston: { confiabilidade: 86, motor: 86, aero: 79, chassi: 79, suspensao: 77 },
+  f1_alpine: { chassi: 84, aero: 80, suspensao: 80, motor: 70, confiabilidade: 75 },
+  f1_williams: { motor: 89, aero: 73, chassi: 74, suspensao: 72, confiabilidade: 79 },
+  f1_vcarb: { aero: 80, chassi: 82, suspensao: 81, motor: 79, confiabilidade: 77 },
+  f1_sauber: { confiabilidade: 79, motor: 77, aero: 71, chassi: 73, suspensao: 73 },
+  f1_haas: { motor: 87, confiabilidade: 74, aero: 74, chassi: 73, suspensao: 70 },
+};
+
+/**
+ * Distinct engineering DNA per F1 team (relative offsets before re-centering to team.carRating).
+ * Makes high-speed rockets shine at Monza/Spa while suffering at Monaco/Singapore, and vice versa.
+ */
+const TEAM_COMPONENT_DNA: Record<string, Partial<Record<CarComponentId, number>>> = {
+  f1_mclaren: {
+    floor_diffuser: 5, front_wing: 5, rear_susp: 4, front_susp: 3, monocoque: 3,
+    rear_wing: -4, ice_power: -3, brakes_cooling: 1, ers_hybrid: 1, gearbox_pu_rel: 1, hydraulics_cooling: 1,
+  },
+  f1_ferrari: {
+    ice_power: 5, ers_hybrid: 4, brakes_cooling: 4, monocoque: 2, rear_wing: 3,
+    floor_diffuser: 1, front_wing: 0, rear_susp: -1, front_susp: -1, gearbox_pu_rel: -5, hydraulics_cooling: -5,
+  },
+  f1_redbull: {
+    floor_diffuser: 6, rear_wing: 4, front_wing: 4, ice_power: 2, monocoque: 2,
+    rear_susp: -5, front_susp: -4, brakes_cooling: -1, ers_hybrid: 0, gearbox_pu_rel: -1, hydraulics_cooling: -1,
+  },
+  f1_mercedes: {
+    ice_power: 4, ers_hybrid: 3, gearbox_pu_rel: 5, hydraulics_cooling: 5, brakes_cooling: 2,
+    floor_diffuser: -4, rear_susp: -4, front_susp: -3, front_wing: -2, monocoque: -1, rear_wing: 1,
+  },
+  f1_aston: {
+    gearbox_pu_rel: 4, hydraulics_cooling: 3, brakes_cooling: 3, ice_power: 2, rear_wing: 1,
+    floor_diffuser: -3, front_wing: -3, rear_susp: -3, front_susp: -2, monocoque: -2, ers_hybrid: 0,
+  },
+  f1_alpine: {
+    monocoque: 5, front_susp: 5, front_wing: 4, rear_susp: 3, floor_diffuser: 2,
+    ice_power: -7, ers_hybrid: -4, rear_wing: -4, gearbox_pu_rel: -2, hydraulics_cooling: -1, brakes_cooling: 1,
+  },
+  f1_williams: {
+    ice_power: 7, rear_wing: 6, ers_hybrid: 3, gearbox_pu_rel: 2, hydraulics_cooling: 1,
+    front_wing: -4, floor_diffuser: -4, monocoque: -5, front_susp: -4, rear_susp: -3, brakes_cooling: -1,
+  },
+  f1_vcarb: {
+    monocoque: 4, front_susp: 4, front_wing: 3, rear_susp: 2, brakes_cooling: 1,
+    ice_power: -3, rear_wing: -3, floor_diffuser: -2, gearbox_pu_rel: -2, hydraulics_cooling: -2, ers_hybrid: -1,
+  },
+  f1_sauber: {
+    gearbox_pu_rel: 4, hydraulics_cooling: 3, brakes_cooling: 2, rear_susp: 1,
+    floor_diffuser: -3, front_wing: -3, ice_power: -2, ers_hybrid: -2, rear_wing: -1, monocoque: -1, front_susp: 0,
+  },
+  f1_haas: {
+    ice_power: 6, ers_hybrid: 4, rear_wing: 5, brakes_cooling: 1,
+    rear_susp: -5, floor_diffuser: -4, front_wing: -3, monocoque: -3, front_susp: -3, gearbox_pu_rel: -2, hydraulics_cooling: -1,
+  },
 };
 
 const CIRCUIT_PROFILE_OVERRIDES: Record<string, CircuitCarProfile> = {
@@ -612,6 +659,8 @@ function deriveInitialDepartments(team: TeamData, seed: number): Record<CarDeptK
 
   const makeDept = (key: CarDeptKey, baseEff: number, headTitle: string): DepartmentProfile => {
     const eff = Math.round(clamp(dna?.[key] ?? baseEff + (rng() - 0.5) * 10, 56, 97));
+    const correlation = Math.round(clamp(eff + (rng() - 0.5) * 8, 55, 98));
+    const manufacturingSpeed = Math.round(clamp(eff + (rng() - 0.5) * 8, 55, 98));
     const lvl = clamp(Math.round((eff - 55) / 8.5), 1, 5);
     const specialty =
       eff >= 88
@@ -621,7 +670,15 @@ function deriveInitialDepartments(team: TeamData, seed: number): Record<CarDeptK
           : eff >= 70
             ? 'Competitivo'
             : 'Em reestruturação';
-    return { efficiency: eff, level: lvl, headTitle, specialty };
+    return {
+      efficiency: eff,
+      level: lvl,
+      headTitle,
+      specialty,
+      correlation,
+      manufacturingSpeed,
+      investmentLevel: 0,
+    };
   };
 
   return {
@@ -643,21 +700,25 @@ function deriveInitialDepartments(team: TeamData, seed: number): Record<CarDeptK
 
 function deriveInitialComponents(team: TeamData, seed: number): Record<CarComponentId, number> {
   const rng = seededRng(seed + hashStr(team.id) * 17);
-  const spread = (base: number, amp = 3) => Math.round(clamp(base + (rng() - 0.5) * amp * 2, 28, 99));
+  const compDna = TEAM_COMPONENT_DNA[team.id];
+  const spread = (id: CarComponentId, base: number, amp = 2.5) => {
+    const dnaOffset = compDna?.[id] ?? 0;
+    return Math.round(clamp(base + dnaOffset + (rng() - 0.5) * amp * 2, 28, 99));
+  };
   const u = team.upgrades;
   const suspBase = Math.round(u.chassi * 0.55 + u.pneus * 0.45);
   const raw: Record<CarComponentId, number> = {
-    front_wing: spread(u.aero, 2.5),
-    floor_diffuser: spread(u.aero, 3),
-    rear_wing: spread(u.aero * 0.65 + u.motor * 0.35, 2.5),
-    ice_power: spread(u.motor, 2.5),
-    ers_hybrid: spread(u.motor * 0.8 + u.confiabilidade * 0.2, 2.5),
-    front_susp: spread(suspBase, 2.5),
-    rear_susp: spread(u.pneus * 0.6 + u.chassi * 0.4, 2.5),
-    monocoque: spread(u.chassi, 2.5),
-    brakes_cooling: spread(u.chassi * 0.55 + u.confiabilidade * 0.45, 2.5),
-    gearbox_pu_rel: spread(u.confiabilidade, 2.5),
-    hydraulics_cooling: spread(u.confiabilidade, 3),
+    front_wing: spread('front_wing', u.aero, 2),
+    floor_diffuser: spread('floor_diffuser', u.aero, 2),
+    rear_wing: spread('rear_wing', u.aero * 0.65 + u.motor * 0.35, 2),
+    ice_power: spread('ice_power', u.motor, 2),
+    ers_hybrid: spread('ers_hybrid', u.motor * 0.8 + u.confiabilidade * 0.2, 2),
+    front_susp: spread('front_susp', suspBase, 2),
+    rear_susp: spread('rear_susp', u.pneus * 0.6 + u.chassi * 0.4, 2),
+    monocoque: spread('monocoque', u.chassi, 2),
+    brakes_cooling: spread('brakes_cooling', u.chassi * 0.55 + u.confiabilidade * 0.45, 2),
+    gearbox_pu_rel: spread('gearbox_pu_rel', u.confiabilidade, 2),
+    hydraulics_cooling: spread('hydraulics_cooling', u.confiabilidade, 2),
   };
   // Re-center initial component mean strictly to team.carRating so no team receives a free global pace bias
   const keys = Object.keys(raw) as CarComponentId[];
@@ -681,6 +742,11 @@ export function createEmptyCarDevelopment(teams: TeamData[], seed = 1001): CarDe
       rdBudgetTotalM: getTeamRdBudgetLimitM(team),
       rdBudgetSpentM: 0,
       queue: [],
+      specVersions: {},
+      correlationIssues: {},
+      budgetByDept: {},
+      rushedBudgetSpentM: 0,
+      deptInvestmentSpentM: 0,
     };
   });
   return {
@@ -692,10 +758,28 @@ export function createEmptyCarDevelopment(teams: TeamData[], seed = 1001): CarDe
 export function ensureTeamCarDev(team: TeamData, state: CareerState): TeamCarDevelopment {
   const existing = state.carDevelopment?.teams?.[team.id];
   if (existing && existing.components && existing.departments) {
+    const filledDepts = { ...existing.departments };
+    (Object.keys(filledDepts) as CarDeptKey[]).forEach((dk) => {
+      const d = filledDepts[dk];
+      if (d) {
+        filledDepts[dk] = {
+          ...d,
+          correlation: typeof d.correlation === 'number' ? d.correlation : d.efficiency,
+          manufacturingSpeed: typeof d.manufacturingSpeed === 'number' ? d.manufacturingSpeed : d.efficiency,
+          investmentLevel: typeof d.investmentLevel === 'number' ? d.investmentLevel : 0,
+        };
+      }
+    });
     return {
       ...existing,
+      departments: filledDepts,
       exclusiveComponents: existing.exclusiveComponents ?? {},
       queue: Array.isArray(existing.queue) ? existing.queue : [],
+      specVersions: existing.specVersions ?? {},
+      correlationIssues: existing.correlationIssues ?? {},
+      budgetByDept: existing.budgetByDept ?? {},
+      rushedBudgetSpentM: typeof existing.rushedBudgetSpentM === 'number' ? existing.rushedBudgetSpentM : 0,
+      deptInvestmentSpentM: typeof existing.deptInvestmentSpentM === 'number' ? existing.deptInvestmentSpentM : 0,
       rdBudgetTotalM:
         typeof existing.rdBudgetTotalM === 'number' && existing.rdBudgetTotalM > 0
           ? existing.rdBudgetTotalM
@@ -713,6 +797,11 @@ export function ensureTeamCarDev(team: TeamData, state: CareerState): TeamCarDev
     rdBudgetTotalM: getTeamRdBudgetLimitM(team),
     rdBudgetSpentM: 0,
     queue: [],
+    specVersions: {},
+    correlationIssues: {},
+    budgetByDept: {},
+    rushedBudgetSpentM: 0,
+    deptInvestmentSpentM: 0,
   };
 }
 
@@ -768,13 +857,90 @@ export function getEffectiveComponentRatings(
   const dev = ensureTeamCarDev(team, state);
   const exclComp = isPlayer ? dev.exclusiveComponents : {};
   const exclBranch = isPlayer ? state.exclusiveUpgrades ?? {} : {};
+  const issues = dev.correlationIssues ?? {};
   const out = {} as Record<CarComponentId, number>;
   CAR_COMPONENTS.forEach((def) => {
     const base = dev.components[def.id] ?? team.upgrades[def.legacyBranch];
     const bonus = (exclComp[def.id] ?? 0) + (exclBranch[def.legacyBranch] ?? 0);
-    out[def.id] = clamp(Math.round(base + bonus), 1, 99);
+    const issuePenalty = issues[def.id]?.penalty ?? 0;
+    out[def.id] = clamp(Math.round(base + bonus + issuePenalty), 1, 99);
   });
   return out;
+}
+
+export function getComponentSpecLabel(dev: TeamCarDevelopment, componentId: CarComponentId): string {
+  const v = dev.specVersions?.[componentId] ?? 0;
+  const letter = String.fromCharCode(65 + Math.min(25, Math.max(0, v)));
+  return `Spec ${letter}`;
+}
+
+export interface CarArchetype {
+  label: string;
+  summary: string;
+  bestTrackType: string;
+  worstTrackType: string;
+}
+
+export function getCarArchetype(team: TeamData, state: CareerState, isPlayer = true): CarArchetype {
+  const comp = getEffectiveComponentRatings(team, state, isPlayer);
+  const base = team.carRating;
+  const axes = [
+    {
+      key: 'reta',
+      val: comp.ice_power * 0.52 + comp.rear_wing * 0.3 + comp.ers_hybrid * 0.18 - base,
+      label: 'Foguete de Reta',
+      summary: 'Alta velocidade final e baixo arrasto; sofre quando faltam curvas rápidas ou tração lenta.',
+      best: 'Monza, Spa e Las Vegas',
+      worst: 'Mônaco e Singapura',
+    },
+    {
+      key: 'aero',
+      val: comp.floor_diffuser * 0.48 + comp.front_wing * 0.34 + comp.rear_wing * 0.18 - base,
+      label: 'Mestre do Downforce',
+      summary: 'Excelente carga aerodinâmica em curvas médias e rápidas; pode sofrer de arrasto em retas longas.',
+      best: 'Suzuka, Silverstone e Hungaroring',
+      worst: 'Monza e Las Vegas',
+    },
+    {
+      key: 'travado',
+      val: comp.monocoque * 0.4 + comp.front_susp * 0.32 + comp.front_wing * 0.16 + comp.ers_hybrid * 0.12 - base,
+      label: 'Especialista em Travadas',
+      summary: 'Ágil em chicanes e forte tração na saída de curva; perde tempo em setores de aceleração plena.',
+      best: 'Mônaco, Hungaroring e Singapura',
+      worst: 'Monza e Spa',
+    },
+    {
+      key: 'zebras',
+      val: comp.rear_susp * 0.5 + comp.front_susp * 0.35 + comp.monocoque * 0.15 - base,
+      label: 'Estável em Ondulações',
+      summary: 'Absorve zebras e cuida muito bem da temperatura dos pneus em corridas longas.',
+      best: 'Canadá, Ímola e Austin',
+      worst: 'Retas longas puras',
+    },
+    {
+      key: 'confiab',
+      val: comp.brakes_cooling * 0.42 + comp.gearbox_pu_rel * 0.34 + comp.hydraulics_cooling * 0.24 - base,
+      label: 'Blindado de Resistência',
+      summary: 'Baixo índice de quebra mecânica e ótima refrigeração em calor extremo e freadas severas.',
+      best: 'México, Singapura e Bahrein',
+      worst: 'Curvas de efeito solo extremo',
+    },
+  ];
+  const sorted = [...axes].sort((a, b) => b.val - a.val);
+  if (sorted[0].val - sorted[sorted.length - 1].val < 2.2) {
+    return {
+      label: 'Pacote Equilibrado',
+      summary: 'Sem fraquezas gritantes: mantém ritmo consistente em praticamente qualquer tipo de pista.',
+      bestTrackType: 'Interlagos e Barcelona',
+      worstTrackType: 'Nenhum ponto crítico',
+    };
+  }
+  return {
+    label: sorted[0].label,
+    summary: sorted[0].summary,
+    bestTrackType: sorted[0].best,
+    worstTrackType: sorted[sorted.length - 1].best.split(',')[0],
+  };
 }
 
 export interface CarCircuitPerformance {
@@ -827,10 +993,9 @@ export function computeCarCircuitPerformance(
       brakesRelScore * profile.stressAndBrakes) /
     Math.max(1, wSum);
 
-  // Clear circuit swing so engine rockets fly at Monza and struggle at Monaco!
-  // Slightly softer than 0.042 to preserve baseline qualifying competitiveness while remaining unmistakable.
+  // Authentic circuit swing so engine rockets fly at Monza and struggle at Monaco!
   const rawDelta = weightedRating - base;
-  const paceDeltaSec = Number(clamp(-rawDelta * 0.036, -0.45, 0.45).toFixed(3));
+  const paceDeltaSec = Number(clamp(-rawDelta * 0.056, -0.58, 0.58).toFixed(3));
 
   const relBase = Math.round(comp.gearbox_pu_rel * 0.55 + comp.hydraulics_cooling * 0.45);
   const stressFactor = 0.85 + (profile.stressAndBrakes / 100) * 0.35;
@@ -848,7 +1013,7 @@ export function computeCarCircuitPerformance(
     { label: 'Freios & refrigeração', val: brakesRelScore, weight: profile.stressAndBrakes },
   ];
   const sortedByDelta = [...axes].sort((a, b) => b.val - base - (a.val - base));
-  const fitScore = Math.round(clamp(58 + rawDelta * 4.8 + (weightedRating - 75) * 0.45, 18, 99));
+  const fitScore = Math.round(clamp(58 + rawDelta * 5.4 + (weightedRating - 75) * 0.45, 18, 99));
 
   return {
     paceDeltaSec,
@@ -863,6 +1028,42 @@ export function computeCarCircuitPerformance(
     strengthLabel: sortedByDelta[0].label,
     weaknessLabel: sortedByDelta[sortedByDelta.length - 1].label,
   };
+}
+
+/**
+ * Estimates the exact lap-time delta (negative = faster) on a given circuit if a component gains `deltaPts`.
+ */
+export function estimateComponentCircuitGainSec(
+  state: CareerState,
+  teamId: string,
+  componentId: CarComponentId,
+  deltaPts: number,
+  circuit: CircuitData
+): number {
+  const team = state.teams.find((t) => t.id === teamId);
+  if (!team || deltaPts === 0) return 0;
+  const profile = getCircuitCarProfile(circuit);
+  const wSum = Math.max(
+    1,
+    profile.highSpeed + profile.aeroDownforce + profile.technicalTight + profile.kerbsAndBumps + profile.stressAndBrakes
+  );
+  const weightMap: Record<CarComponentId, number> = {
+    ice_power: profile.highSpeed * 0.52,
+    rear_wing: profile.highSpeed * 0.30 + profile.aeroDownforce * 0.18,
+    ers_hybrid: profile.highSpeed * 0.18 + profile.technicalTight * 0.12,
+    floor_diffuser: profile.aeroDownforce * 0.48,
+    front_wing: profile.aeroDownforce * 0.34 + profile.technicalTight * 0.16,
+    monocoque: profile.technicalTight * 0.40 + profile.kerbsAndBumps * 0.15,
+    front_susp: profile.technicalTight * 0.32 + profile.kerbsAndBumps * 0.35,
+    rear_susp: profile.kerbsAndBumps * 0.50,
+    brakes_cooling: profile.stressAndBrakes * 0.42,
+    gearbox_pu_rel: profile.stressAndBrakes * 0.34,
+    hydraulics_cooling: profile.stressAndBrakes * 0.24,
+  };
+  const contrib = (weightMap[componentId] ?? 0) / wSum;
+  // Base pace contribution (team rating upgrade) + circuit-weighted specialization bonus
+  const rawGain = (deltaPts / 11) * 0.068 + deltaPts * contrib * 0.056;
+  return Number((-rawGain).toFixed(3));
 }
 
 export interface DevelopmentQuote {
@@ -905,16 +1106,18 @@ export function quoteComponentDevelopment(
   const exclDiscount = shareWithMate ? 1.0 : 0.85;
   const budgetCostM = Number(Math.max(0.2, component.baseBudgetM * cfg.budgetMult * scale * exclDiscount * (0.9 + Math.max(0, currentRating - 60) * 0.008)).toFixed(1));
 
-  // Department efficiency & facilities influence manufacturing time and failure rate
+  // Department efficiency, correlation, manufacturing speed & facilities influence lead time and failure rate
   const tunnelHelp = component.dept === 'aero' ? (team.facilities.tunelVento - 3) * 0.035 : 0;
   const simHelp = component.dept === 'suspensao' || component.dept === 'chassi' ? (team.facilities.simulador - 3) * 0.03 : 0;
-  const effDelta = (dept.efficiency - 75) * 0.0045;
+  const corr = dept.correlation ?? dept.efficiency;
+  const mfgSpeed = dept.manufacturingSpeed ?? dept.efficiency;
+  const effDelta = (dept.efficiency - 75) * 0.0035 + (corr - 75) * 0.002;
 
   const failChance = Number(clamp(cfg.baseFail - effDelta - tunnelHelp - simHelp, 0.04, 0.56).toFixed(2));
-  const partialChance = Number(clamp(cfg.basePartial - effDelta * 0.35, 0.1, 0.38).toFixed(2));
-  const successChance = Number(clamp(1 - failChance - partialChance, 0.18, 0.9).toFixed(2));
+  const partialChance = Number(clamp(cfg.basePartial - (corr - 75) * 0.0022, 0.09, 0.38).toFixed(2));
+  const successChance = Number(clamp(1 - failChance - partialChance, 0.18, 0.91).toFixed(2));
 
-  const speedCut = dept.efficiency >= 90 || (component.dept === 'aero' && team.facilities.tunelVento >= 5) ? 1 : 0;
+  const speedCut = mfgSpeed >= 89 || (component.dept === 'aero' && team.facilities.tunelVento >= 5) ? 1 : 0;
   const rounds = Math.max(1, component.baseRounds + cfg.roundDelta - speedCut);
 
   const budgetRemainingM = Number(Math.max(0, dev.rdBudgetTotalM - dev.rdBudgetSpentM).toFixed(1));
@@ -986,6 +1189,10 @@ export function startComponentDevelopment(
   };
 
   teamDev.rdBudgetSpentM = Number((teamDev.rdBudgetSpentM + quote.budgetCostM).toFixed(1));
+  teamDev.budgetByDept = {
+    ...(teamDev.budgetByDept ?? {}),
+    [quote.component.dept]: Number(((teamDev.budgetByDept?.[quote.component.dept] ?? 0) + quote.budgetCostM).toFixed(1)),
+  };
   teamDev.queue = [...teamDev.queue, order];
 
   return {
@@ -1040,6 +1247,7 @@ export function rushManufacturingOrder(
     rushed: true,
   };
   teamDev.rdBudgetSpentM = Number((teamDev.rdBudgetSpentM + extraBudget).toFixed(1));
+  teamDev.rushedBudgetSpentM = Number(((teamDev.rushedBudgetSpentM ?? 0) + extraBudget).toFixed(1));
   teamDev.queue = teamDev.queue.map((o, i) => (i === idx ? updatedOrder : o));
 
   return {
@@ -1068,6 +1276,10 @@ export function cancelManufacturingOrder(
 
   const refundM = Number((order.budgetCostM * 0.5).toFixed(1));
   teamDev.rdBudgetSpentM = Number(Math.max(0, teamDev.rdBudgetSpentM - refundM).toFixed(1));
+  teamDev.budgetByDept = {
+    ...(teamDev.budgetByDept ?? {}),
+    [order.dept]: Number(Math.max(0, (teamDev.budgetByDept?.[order.dept] ?? 0) - refundM).toFixed(1)),
+  };
   teamDev.queue = teamDev.queue.filter((o) => o.id !== orderId);
 
   return {
@@ -1075,6 +1287,230 @@ export function cancelManufacturingOrder(
     message: `Projeto cancelado. Reembolso de US$ ${refundM.toFixed(1)}M ao orçamento de P&D.`,
     state: {
       ...state,
+      carDevelopment: {
+        ...carDev,
+        teams: { ...carDev.teams, [team.id]: teamDev },
+      },
+    },
+  };
+}
+
+export interface DepartmentUpgradeQuote {
+  dept: CarDeptKey;
+  budgetCostM: number;
+  rpCost: number;
+  effGain: number;
+  corrGain: number;
+  speedGain: number;
+  investmentLevel: number;
+  maxInvestments: number;
+  canUpgrade: boolean;
+  blockReason?: string;
+}
+
+export function quoteDepartmentUpgrade(
+  state: CareerState,
+  teamId: string,
+  dept: CarDeptKey
+): DepartmentUpgradeQuote {
+  const team = state.teams.find((t) => t.id === teamId) ?? state.teams[0];
+  const dev = ensureTeamCarDev(team, state);
+  const prof = dev.departments[dept];
+  const scale = TIER_BUDGET_SCALE[team.tier];
+  const inv = prof.investmentLevel ?? 0;
+  const maxInvestments = 3;
+  const budgetCostM = Number(Math.max(0.4, (1.8 + inv * 0.9) * scale).toFixed(1));
+  const rpCost = 35 + inv * 20;
+  const remM = Number(Math.max(0, dev.rdBudgetTotalM - dev.rdBudgetSpentM).toFixed(1));
+
+  let blockReason: string | undefined;
+  if (prof.efficiency >= 98) blockReason = 'Departamento no limite técnico (98%).';
+  else if (inv >= maxInvestments) blockReason = 'Limite de 3 reestruturações nesta temporada atingido.';
+  else if (remM < budgetCostM) blockReason = `Orçamento insuficiente (precisa US$ ${budgetCostM.toFixed(1)}M).`;
+  else if (state.resourcePoints < rpCost) blockReason = `PR insuficiente (precisa ${rpCost} PR).`;
+
+  return {
+    dept,
+    budgetCostM,
+    rpCost,
+    effGain: 4,
+    corrGain: 5,
+    speedGain: 4,
+    investmentLevel: inv,
+    maxInvestments,
+    canUpgrade: !blockReason,
+    blockReason,
+  };
+}
+
+export function investInDepartment(
+  state: CareerState,
+  dept: CarDeptKey
+): { ok: boolean; state: CareerState; message: string } {
+  const team = state.teams.find((t) => t.drivers.includes(state.player.id));
+  if (!team) return { ok: false, state, message: 'Equipe não encontrada.' };
+  const quote = quoteDepartmentUpgrade(state, team.id, dept);
+  if (!quote.canUpgrade) return { ok: false, state, message: quote.blockReason ?? 'Não foi possível investir.' };
+
+  const carDev = ensureCarDevelopment(state);
+  const teamDev = { ...carDev.teams[team.id], departments: { ...carDev.teams[team.id].departments } };
+  const cur = teamDev.departments[dept];
+  const nextEff = clamp(cur.efficiency + quote.effGain, 55, 98);
+  const nextCorr = clamp((cur.correlation ?? cur.efficiency) + quote.corrGain, 55, 98);
+  const nextSpeed = clamp((cur.manufacturingSpeed ?? cur.efficiency) + quote.speedGain, 55, 98);
+  teamDev.departments[dept] = {
+    ...cur,
+    efficiency: nextEff,
+    correlation: nextCorr,
+    manufacturingSpeed: nextSpeed,
+    level: clamp(Math.round((nextEff - 55) / 8.5), 1, 5),
+    investmentLevel: (cur.investmentLevel ?? 0) + 1,
+    specialty:
+      nextEff >= 88
+        ? 'Referência do grid'
+        : nextEff >= 79
+          ? 'Alta eficiência'
+          : nextEff >= 70
+            ? 'Competitivo'
+            : 'Em reestruturação',
+  };
+  teamDev.rdBudgetSpentM = Number((teamDev.rdBudgetSpentM + quote.budgetCostM).toFixed(1));
+  teamDev.deptInvestmentSpentM = Number(((teamDev.deptInvestmentSpentM ?? 0) + quote.budgetCostM).toFixed(1));
+
+  const label = DEV_DEPARTMENTS.find((d) => d.key === dept)?.label ?? dept;
+  return {
+    ok: true,
+    message: `${label} reforçado: eficiência ${nextEff}% (+${quote.effGain}%), correlação ${nextCorr}%, velocidade ${nextSpeed}%.`,
+    state: {
+      ...state,
+      resourcePoints: state.resourcePoints - quote.rpCost,
+      carDevelopment: {
+        ...carDev,
+        teams: { ...carDev.teams, [team.id]: teamDev },
+      },
+    },
+  };
+}
+
+export function revertCorrelationIssue(
+  state: CareerState,
+  componentId: CarComponentId
+): { ok: boolean; state: CareerState; message: string } {
+  const team = state.teams.find((t) => t.drivers.includes(state.player.id));
+  if (!team) return { ok: false, state, message: 'Equipe não encontrada.' };
+  const carDev = ensureCarDevelopment(state);
+  const teamDev = {
+    ...carDev.teams[team.id],
+    correlationIssues: { ...(carDev.teams[team.id].correlationIssues ?? {}) },
+  };
+  const issue = teamDev.correlationIssues[componentId];
+  if (!issue) return { ok: false, state, message: 'Nenhuma falha ativa para este componente.' };
+
+  delete teamDev.correlationIssues[componentId];
+  const entry: DevelopmentLogEntry = {
+    id: `dlog_rev_${team.id}_${componentId}_${state.year}_${state.round}_${Date.now()}`,
+    year: state.year,
+    round: state.round,
+    teamId: team.id,
+    teamName: team.shortName,
+    componentId,
+    componentLabel: issue.componentLabel,
+    dept: issue.dept,
+    scope: issue.scope,
+    outcome: 'sucesso_parcial',
+    delta: 0,
+    isPlayerTeam: true,
+    reverted: true,
+    note: 'Especificação anterior reinstalada; penalidade de correlação removida sem custo adicional.',
+  };
+
+  return {
+    ok: true,
+    message: `${issue.componentLabel} revertido para a especificação estável anterior.`,
+    state: {
+      ...state,
+      carDevelopment: {
+        ...carDev,
+        teams: { ...carDev.teams, [team.id]: teamDev },
+        history: [entry, ...carDev.history].slice(0, 40),
+      },
+      player: {
+        ...state.player,
+        stats: {
+          ...state.player.stats,
+          relacaoEquipe: clamp(state.player.stats.relacaoEquipe - 1, 10, 100),
+        },
+      },
+    },
+  };
+}
+
+export function reworkCorrelationIssue(
+  state: CareerState,
+  componentId: CarComponentId
+): { ok: boolean; state: CareerState; message: string } {
+  const team = state.teams.find((t) => t.drivers.includes(state.player.id));
+  if (!team) return { ok: false, state, message: 'Equipe não encontrada.' };
+  const carDev = ensureCarDevelopment(state);
+  const teamDev = {
+    ...carDev.teams[team.id],
+    correlationIssues: { ...(carDev.teams[team.id].correlationIssues ?? {}) },
+  };
+  const issue = teamDev.correlationIssues[componentId];
+  if (!issue) return { ok: false, state, message: 'Nenhuma falha ativa para retrabalhar.' };
+  if (teamDev.queue.some((q) => q.componentId === componentId)) {
+    return { ok: false, state, message: 'Já existe uma revisão na fábrica para este componente.' };
+  }
+  const slotsMax = getMaxFactorySlots(team);
+  if (teamDev.queue.length >= slotsMax) {
+    return { ok: false, state, message: `Fábrica lotada (${teamDev.queue.length}/${slotsMax}).` };
+  }
+  const compDef = CAR_COMPONENTS.find((c) => c.id === componentId)!;
+  const scale = TIER_BUDGET_SCALE[team.tier];
+  const rpCost = Math.max(20, Math.round(compDef.baseRpCost * 0.45));
+  const budgetCostM = Number(Math.max(0.2, compDef.baseBudgetM * 0.4 * scale).toFixed(1));
+  const remM = Number(Math.max(0, teamDev.rdBudgetTotalM - teamDev.rdBudgetSpentM).toFixed(1));
+  if (state.resourcePoints < rpCost) return { ok: false, state, message: `PR insuficiente (precisa ${rpCost} PR).` };
+  if (remM < budgetCostM) return { ok: false, state, message: `Orçamento insuficiente (precisa US$ ${budgetCostM.toFixed(1)}M).` };
+
+  const dept = teamDev.departments[issue.dept];
+  const corr = dept.correlation ?? dept.efficiency;
+  const failChance = Number(clamp(0.16 - (corr - 75) * 0.004, 0.04, 0.25).toFixed(2));
+  const partialChance = 0.16;
+  const successChance = Number(clamp(1 - failChance - partialChance, 0.5, 0.88).toFixed(2));
+  const order: ManufacturingOrder = {
+    id: `mfg_rwk_${team.id}_${componentId}_${state.year}_${state.round}_${Date.now()}`,
+    teamId: team.id,
+    componentId,
+    componentLabel: `${issue.componentLabel} (Revisão)`,
+    dept: issue.dept,
+    scope: 'equilibrado',
+    shareWithMate: true,
+    rpCost,
+    budgetCostM,
+    totalRounds: 1,
+    roundsRemaining: 1,
+    startedRound: state.round,
+    startedYear: state.year,
+    successChance,
+    partialChance,
+    failChance,
+    potentialGain: 2,
+    isRework: true,
+  };
+  teamDev.rdBudgetSpentM = Number((teamDev.rdBudgetSpentM + budgetCostM).toFixed(1));
+  teamDev.budgetByDept = {
+    ...(teamDev.budgetByDept ?? {}),
+    [issue.dept]: Number(((teamDev.budgetByDept?.[issue.dept] ?? 0) + budgetCostM).toFixed(1)),
+  };
+  teamDev.queue = [...teamDev.queue, order];
+
+  return {
+    ok: true,
+    message: `Revisão de ${issue.componentLabel} iniciada (1 GP · ${rpCost} PR · US$ ${budgetCostM.toFixed(1)}M).`,
+    state: {
+      ...state,
+      resourcePoints: state.resourcePoints - rpCost,
       carDevelopment: {
         ...carDev,
         teams: { ...carDev.teams, [team.id]: teamDev },
@@ -1137,6 +1573,8 @@ export function advanceCarDevelopmentRound(
       components: { ...nextTeamDevs[team.id].components },
       exclusiveComponents: { ...nextTeamDevs[team.id].exclusiveComponents },
       departments: { ...nextTeamDevs[team.id].departments },
+      specVersions: { ...(nextTeamDevs[team.id].specVersions ?? {}) },
+      correlationIssues: { ...(nextTeamDevs[team.id].correlationIssues ?? {}) },
       queue: nextTeamDevs[team.id].queue.map((o) => ({ ...o })),
     };
 
@@ -1151,7 +1589,14 @@ export function advanceCarDevelopmentRound(
       }
 
       const res = resolveOrderOutcome(order, rng);
-      if (res.delta !== 0) {
+      if (res.outcome !== 'falha' || order.isRework) {
+        // Clear any prior correlation issue on this component when a fix or newer spec lands
+        if (dev.correlationIssues && dev.correlationIssues[order.componentId] && res.outcome !== 'falha') {
+          delete dev.correlationIssues[order.componentId];
+        }
+      }
+      if (res.delta > 0) {
+        dev.specVersions![order.componentId] = (dev.specVersions![order.componentId] ?? 0) + 1;
         if (isPlayerTeam && !order.shareWithMate) {
           const prevExcl = dev.exclusiveComponents[order.componentId] ?? 0;
           dev.exclusiveComponents[order.componentId] = clamp(prevExcl + res.delta, 0, 18);
@@ -1159,6 +1604,18 @@ export function advanceCarDevelopmentRound(
           dev.components[order.componentId] = clamp((dev.components[order.componentId] ?? team.carRating) + res.delta, 28, 99);
           touchedComponents = true;
         }
+      } else if (res.outcome === 'falha' && isPlayerTeam) {
+        // Record real active correlation issue for player team failed upgrades
+        dev.correlationIssues![order.componentId] = {
+          componentId: order.componentId,
+          componentLabel: order.componentLabel.replace(' (Revisão)', ''),
+          dept: order.dept,
+          penalty: order.scope === 'agressivo' ? -1 : 0,
+          note: res.note,
+          round: state.round,
+          year: state.year,
+          scope: order.scope,
+        };
       }
 
       const entry: DevelopmentLogEntry = {
@@ -1172,8 +1629,9 @@ export function advanceCarDevelopmentRound(
         dept: order.dept,
         scope: order.scope,
         outcome: res.outcome,
-        delta: res.delta,
+        delta: res.outcome === 'falha' && isPlayerTeam && order.scope === 'agressivo' ? -1 : res.delta,
         isPlayerTeam,
+        reworked: Boolean(order.isRework),
         note: res.note,
       };
       newLogs.push(entry);
@@ -1306,10 +1764,20 @@ export function rolloverCarDevelopmentSeason(
     teamsOut[team.id] = {
       components: syncedComponents,
       exclusiveComponents: playerChangedTeam && team.drivers.includes(prevState.player.id) ? {} : old.exclusiveComponents,
-      departments: nextDepts,
+      departments: Object.fromEntries(
+        (Object.keys(nextDepts) as CarDeptKey[]).map((dk) => [
+          dk,
+          { ...nextDepts[dk], investmentLevel: 0 },
+        ])
+      ) as Record<CarDeptKey, DepartmentProfile>,
       rdBudgetTotalM: getTeamRdBudgetLimitM(team),
       rdBudgetSpentM: 0,
       queue: [],
+      specVersions: {},
+      correlationIssues: {},
+      budgetByDept: {},
+      rushedBudgetSpentM: 0,
+      deptInvestmentSpentM: 0,
     };
   });
 

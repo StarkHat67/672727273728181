@@ -6,9 +6,14 @@ import { SKILL_TREE } from './data/skills';
 import { TIER_CONFIG } from './data/teams';
 import {
   activateOwnerModeState,
+  advanceCarDevelopmentRound,
+  advanceDriverMarketRound,
+  advanceRegulationRound,
   advanceRivalArc,
+  cancelManufacturingOrder,
   checkDominantClinch,
   computeLegacySummary,
+  declinePlayerMarketNegotiation,
   evaluateEventOutcome,
   EXTRA_TRAINING_FITNESS_COST,
   EXTRA_TRAINING_XP,
@@ -27,34 +32,51 @@ import {
   getSkillUpgradeCost,
   getTeamStandings,
   getTierSkillCap,
-  getXpBankCap,
+  investInDepartment,
+  investInNextGenCar,
   mulberry32,
+  openPlayerMarketNegotiation,
   ownerHireOrSwapDriver,
+  ownerNegotiateDriverSigning,
   ownerReleaseTeammate,
   ownerUpgradeFacilityWithBudget,
   ownerUpgradeStaff,
   pickWeightedEvent,
   processDelayedFlagConsequences,
+  recordRaceResultsInMarket,
   recruitJuniorProtege,
   resolveRivalArcChoice,
+  revertCorrelationIssue,
+  reworkCorrelationIssue,
+  rushManufacturingOrder,
+  setPlayerNextGenFocus,
+  signPlayerPreContract,
   SPRINT_POINTS,
-  validateCareerIntegrity,
+  startComponentDevelopment,
+  submitPlayerMarketCounter,
 } from './engine/careerEngine';
-import { runMidSeasonMarketPulse } from './engine/driverMarket';
 import type { RaceCarState } from './engine/raceEngine';
+import {
+  generatePostRacePressCoverage,
+  getRivalEvolutionStage,
+} from './engine/pressAndRivalry';
 import { soundFX } from './engine/sound';
 import { clearWeekendSnapshot, exportSaveJSON, loadSettings, saveCareerState, saveSettings } from './engine/storage';
 import { getTierFeatures } from './engine/tierFeatures';
 import {
   ActiveSponsorContract,
+  CarComponentId,
+  CarDeptKey,
   CareerState,
   CarLivery,
   CarUpgrades,
   ContractOffer,
+  DevelopmentRisk,
   EventOption,
   GameSettings,
   HelmetConfig,
   MainTab,
+  NegotiationTerms,
   RaceWeekendResult,
   RdAllocation,
   SkillKey,
@@ -103,6 +125,9 @@ const ExperimentalModesHub = lazy(() =>
 );
 const GarageView = lazy(() =>
   import('./components/GarageView').then((m) => ({ default: m.GarageView }))
+);
+const DriverMarketView = lazy(() =>
+  import('./components/DriverMarketView').then((m) => ({ default: m.DriverMarketView }))
 );
 
 interface BeforeInstallPromptEvent extends Event {
@@ -155,7 +180,7 @@ export default function App() {
   const [isInstalledPWA, setIsInstalledPWA] = useState(false);
   const [expModeTab, setExpModeTab] = useState<'challenges' | 'daily' | 'sandbox' | null>(null);
   const [openSimConfirmOnEnter, setOpenSimConfirmOnEnter] = useState(false);
-  const [paddockSubTab, setPaddockSubTab] = useState<'news' | 'social' | 'rumors'>('news');
+  const [paddockSubTab, setPaddockSubTab] = useState<'news' | 'social' | 'rumors' | 'market'>('news');
   const [carSubTab, setCarSubTab] = useState<'rd' | 'garage'>('rd');
   const [careerSubTab, setCareerSubTab] = useState<'skills' | 'trophies' | 'achievements' | 'academy' | 'owner'>('skills');
 
@@ -208,26 +233,6 @@ export default function App() {
   const pushToast = (title: string, subtitle: string, isTrophy = false) => {
     const id = `${Date.now()}_${Math.random()}`;
     setToasts((prev) => [...prev, { id, title, subtitle, isTrophy }]);
-  };
-
-  const applyXpWithOverflow = (
-    currentXp: number,
-    gain: number,
-    cap: number,
-    notify = true
-  ): { nextXp: number; overflow: number; popGain: number } => {
-    if (gain <= 0) return { nextXp: currentXp, overflow: 0, popGain: 0 };
-    const total = currentXp + gain;
-    if (total <= cap) return { nextXp: total, overflow: 0, popGain: 0 };
-    const overflow = total - cap;
-    const popGain = Math.max(1, Math.round(overflow / 10));
-    if (notify) {
-      pushToast(
-        'Banco de XP cheio',
-        `Excedente (+${overflow} XP) convertido em Popularidade (+${popGain}).`
-      );
-    }
-    return { nextXp: cap, overflow, popGain };
   };
 
   const hasBlockingModal = Boolean(
@@ -344,17 +349,16 @@ export default function App() {
         }
       });
       soundFX.achievement();
-      const achXp = applyXpWithOverflow(next.player.xp, bonusXp, getXpBankCap(next), bonusXp > 0);
-      const nextPop = Math.min(100, (next.player.stats.popularidade ?? 30) + achXp.popGain);
+      const nextPop = Math.min(100, next.player.stats.popularidade ?? 30);
       return {
         ...next,
         unlockedAchievements: Array.from(unlocked),
         player: {
           ...next.player,
-          xp: achXp.nextXp,
+          xp: Math.max(0, next.player.xp + bonusXp),
           stats: {
             ...next.player.stats,
-            fama: Math.min(100, next.player.stats.fama + bonusFame + achXp.popGain),
+            fama: Math.min(100, next.player.stats.fama + bonusFame),
             popularidade: nextPop,
           },
         },
@@ -476,13 +480,21 @@ export default function App() {
     const winBonusEarned =
       r.finishPos === 1 ? (career.contractWinBonus ?? Math.round(career.player.salary * 0.03)) : 0;
 
-    // 2.9 Rival Head-to-Head update with varied quotes
+    // 2.9 Rival Head-to-Head, winning streak & evolution stage update
+    const standingsBefore = getDriverStandings(career);
     let nextRival = career.rival;
+    let rivalWonH2H: boolean | undefined;
+    let rivalStageChanged: {
+      from: ReturnType<typeof getRivalEvolutionStage>;
+      to: ReturnType<typeof getRivalEvolutionStage>;
+    } | null = null;
     if (nextRival) {
+      const prevStage = getRivalEvolutionStage(nextRival);
       const rivalIdx = payload.finalOrder.findIndex((c) => c.driverId === nextRival!.driverId);
       const playerIdx = payload.finalOrder.findIndex((c) => c.isPlayer);
       if (rivalIdx >= 0 && playerIdx >= 0) {
         const wonH2H = playerIdx < rivalIdx;
+        rivalWonH2H = wonH2H;
         const quoteIdx = Math.abs(career.seed + career.year * 13 + r.round * 7) % RIVAL_WIN_QUOTES.length;
         let quote: string;
         if (r.dnf) {
@@ -492,39 +504,37 @@ export default function App() {
         } else {
           quote = wonH2H ? RIVAL_WIN_QUOTES[quoteIdx] : RIVAL_LOSS_QUOTES[quoteIdx];
         }
-        nextRival = {
+        const winnerKey: 'player' | 'rival' = wonH2H ? 'player' : 'rival';
+        const nextStreakCount =
+          nextRival.streakHolder === winnerKey ? (nextRival.streakCount ?? 0) + 1 : 1;
+        const updatedRivalObj = {
           ...nextRival,
           playerWinsH2H: nextRival.playerWinsH2H + (wonH2H ? 1 : 0),
           rivalWinsH2H: nextRival.rivalWinsH2H + (wonH2H ? 0 : 1),
           intensity: Math.max(
             0,
-            Math.min(100, nextRival.intensity + (Math.abs(playerIdx - rivalIdx) <= 2 ? 6 : 2) + (press.rivalDelta ?? 0))
+            Math.min(100, nextRival.intensity + (Math.abs(playerIdx - rivalIdx) <= 2 ? 7 : 2) + (press.rivalDelta ?? 0))
           ),
+          streakHolder: winnerKey,
+          streakCount: nextStreakCount,
+          lastMeetingRound: r.round,
           lastQuote: quote,
         };
+        const nextStage = getRivalEvolutionStage(updatedRivalObj);
+        updatedRivalObj.stage = nextStage;
+        if (nextStage !== prevStage && nextStage !== 'emergente') {
+          rivalStageChanged = { from: prevStage, to: nextStage };
+        }
+        nextRival = updatedRivalObj;
       }
     }
 
     const updatedResults = [...career.seasonResults, compactResult];
-    const topLeader = getDriverStandings({
+    const standingsAfter = getDriverStandings({
       ...career,
       driverPoints: newDriverPts,
       seasonResults: updatedResults,
-    })[0];
-
-    const newsHeadline =
-      r.finishPos === 1
-        ? `${career.player.name} brilha e vence o ${r.gpName}!`
-        : r.finishPos <= 3
-          ? `Pódio para ${career.player.name} (${r.finishPos}º) no ${r.gpName}`
-          : r.dnf
-            ? `Dia duro: ${career.player.name} abandona o ${r.gpName}`
-            : `${career.player.name} fecha o ${r.gpName} em P${r.finishPos}`;
-
-    const leaderLine = topLeader
-      ? ` Líder do campeonato: ${topLeader.driver.name} (${topLeader.points} pts).`
-      : '';
-    const newsSummary = `${r.podium[0]?.name} venceu a prova com ${r.driverOfTheDay} eleito Piloto do Dia.${leaderLine}`;
+    });
 
     const nextRound = career.round + 1;
     let updated: CareerState = {
@@ -545,32 +555,6 @@ export default function App() {
       // 2.9 Progressive tutorial step 1 -> 2 after completing a race
       tutorialStep: career.tutorialStep === 1 ? 2 : career.tutorialStep,
       newsFeed: [
-        {
-          id: `news_r_${career.year}_${r.round}`,
-          dateLabel: `${career.tier} · Etapa ${r.round}`,
-          headline: newsHeadline,
-          summary: newsSummary,
-          category: 'Corrida' as const,
-          highlight: r.finishPos <= 3,
-        },
-        ...(payload.swapOrderEvent
-          ? [
-              {
-                id: `news_swap_${career.year}_${r.round}`,
-                dateLabel: `Bastidores · Etapa ${r.round}`,
-                headline:
-                  payload.swapOrderEvent.outcome === 'refused'
-                    ? `CLIMA QUENTE: ${payload.swapOrderEvent.teammateName} recusa ordem de equipe!`
-                    : `Troca de posições na ${team.shortName} durante o ${r.gpName}`,
-                summary:
-                  payload.swapOrderEvent.outcome === 'refused'
-                    ? `Na volta ${payload.swapOrderEvent.lap}, o companheiro ignorou a ordem de ceder a vaga a ${career.player.surname}. A rivalidade interna pode explodir!`
-                    : `Na volta ${payload.swapOrderEvent.lap}, ${payload.swapOrderEvent.teammateName} cedeu passagem para ${career.player.surname}, mas o clima nos boxes ficou mais tenso.`,
-                category: 'Bastidores' as const,
-                highlight: payload.swapOrderEvent.outcome === 'refused',
-              },
-            ]
-          : []),
         ...(lowPopTeamPenalty < 0
           ? [
               {
@@ -579,26 +563,25 @@ export default function App() {
                 headline: `Pressão sobre ${career.player.surname}: baixa popularidade preocupa diretoria`,
                 summary: 'Com popularidade abaixo de 20 por corridas seguidas, a relação com a equipe caiu (-1).',
                 category: 'Bastidores' as const,
+                eventType: 'crise' as const,
+                outlet: 'Diário do Paddock',
+                severity: 'high' as const,
+                round: r.round,
+                year: career.year,
               },
             ]
           : []),
         ...career.newsFeed,
-      ].slice(0, 40),
+      ].slice(0, 60),
       player: {
         ...career.player,
-        xp: Math.min(getXpBankCap(career), career.player.xp + xpGain),
+        xp: Math.max(0, career.player.xp + xpGain),
         balance: career.player.balance + perRaceSalary + winBonusEarned,
         stats: {
           ...career.player.stats,
           reputacao: Math.max(0, Math.min(100, career.player.stats.reputacao + repDelta)),
-          fama: Math.min(
-            100,
-            rawNextPop + (career.player.xp + xpGain > getXpBankCap(career) ? Math.max(1, Math.round((career.player.xp + xpGain - getXpBankCap(career)) / 10)) : 0)
-          ),
-          popularidade: Math.min(
-            100,
-            rawNextPop + (career.player.xp + xpGain > getXpBankCap(career) ? Math.max(1, Math.round((career.player.xp + xpGain - getXpBankCap(career)) / 10)) : 0)
-          ),
+          fama: Math.min(100, rawNextPop),
+          popularidade: Math.min(100, rawNextPop),
           moral: stepToward(
             Math.max(permMoralFloor, Math.min(100, career.player.stats.moral + moralDelta)),
             65,
@@ -637,7 +620,19 @@ export default function App() {
     updated = {
       ...updated,
       rival: arcRes.nextRival,
-      newsFeed: arcRes.arcNews ? [arcRes.arcNews, ...updated.newsFeed].slice(0, 40) : updated.newsFeed,
+      newsFeed: arcRes.arcNews
+        ? [
+            {
+              ...arcRes.arcNews,
+              eventType: 'rivalidade' as const,
+              outlet: 'Rádio Parc Fermé',
+              severity: arcRes.nextRival?.arcChapter === 'climax' ? ('breaking' as const) : ('high' as const),
+              round: r.round,
+              year: career.year,
+            },
+            ...updated.newsFeed,
+          ].slice(0, 60)
+        : updated.newsFeed,
       player: {
         ...updated.player,
         stats: {
@@ -647,6 +642,25 @@ export default function App() {
         },
       },
     };
+
+    // Rich, anti-repetition press coverage derived from real race & championship state
+    const pressCoverage = generatePostRacePressCoverage({
+      prevState: career,
+      nextState: updated,
+      result: compactResult,
+      finalOrder: payload.finalOrder,
+      standingsBefore,
+      standingsAfter,
+      swapOrderEvent: payload.swapOrderEvent,
+      rivalWonH2H,
+      rivalStageChanged,
+    });
+    if (pressCoverage.items.length > 0) {
+      updated = {
+        ...updated,
+        newsFeed: [...pressCoverage.items, ...updated.newsFeed].slice(0, 60),
+      };
+    }
 
     // Delayed consequences of past narrative choices (2–6 races later)
     const delayedRes = processDelayedFlagConsequences(updated);
@@ -697,56 +711,109 @@ export default function App() {
       }
     }
 
-    // Mid-season dynamic market windows (45% & 72% of calendar: transfers, dismissals, bidding wars, refusals, pre-contracts)
-    const win1Round = Math.ceil(career.calendar.length * 0.45);
-    const win2Round = Math.ceil(career.calendar.length * 0.72);
-    const prevWinStep = career.midSeasonWindowStep ?? 0;
-    const dueStep: 1 | 2 | null =
-      updated.phase === 'RACE_HUB' && nextRound >= win2Round && prevWinStep < 2
-        ? 2
-        : updated.phase === 'RACE_HUB' && nextRound >= win1Round && prevWinStep < 1
-          ? 1
-          : null;
+    // Update dynamic driver market stats (recent form, morale, hot seat, reputation)
+    updated = recordRaceResultsInMarket(updated, payload.finalOrder);
 
-    if (dueStep) {
-      const mktRng = mulberry32(updated.seed + updated.year * 503 + nextRound * 37 + dueStep * 19);
-      const pulse = runMidSeasonMarketPulse(updated, dueStep, mktRng);
-      const { rumors, news } =
-        dueStep === 2 && career.midSeasonRumorsYear !== career.year
-          ? generateTransferRumors({ ...updated, teams: pulse.teams, drivers: pulse.drivers }, `Mercado · Etapa ${r.round}`, mktRng)
-          : { rumors: [], news: [] };
-
-      const candidateState: CareerState = {
+    // Mid-season transfer rumors (after 60% of races, once per year)
+    const midThreshold = Math.ceil(career.calendar.length * 0.6);
+    if (
+      updated.phase === 'RACE_HUB' &&
+      nextRound >= midThreshold &&
+      career.midSeasonRumorsYear !== career.year
+    ) {
+      const rumorRng = mulberry32(updated.seed + updated.year * 503 + nextRound * 37);
+      const { rumors, news } = generateTransferRumors(updated, `Mercado · Etapa ${r.round}`, rumorRng);
+      updated = {
         ...updated,
-        teams: pulse.teams,
-        drivers: pulse.drivers,
-        preContracts: pulse.preContracts,
-        transferLog: pulse.transferLog,
-        playerPreContractOffer: pulse.playerPreContractOffer,
-        midSeasonTransferDoneYear:
-          pulse.transferLog.some((tr) => tr.year === updated.year && (tr.kind === 'demissao' || tr.kind === 'promocao_academia') && tr.round === updated.round + 1)
-            ? updated.year
-            : updated.midSeasonTransferDoneYear,
-        midSeasonWindowStep: dueStep,
-        midSeasonRumorsYear: dueStep === 2 ? career.year : updated.midSeasonRumorsYear,
-        activeRumors: [...pulse.rumors, ...rumors, ...(updated.activeRumors ?? [])].slice(0, 10),
-        newsFeed: [...pulse.news, ...news, ...updated.newsFeed].slice(0, 40),
+        midSeasonRumorsYear: career.year,
+        activeRumors: [...rumors, ...(updated.activeRumors ?? [])].slice(0, 8),
+        newsFeed: [...news, ...updated.newsFeed].slice(0, 40),
       };
-      // Guard grid invariants strictly
-      if (validateCareerIntegrity(candidateState).length === 0) {
-        updated = candidateState;
-      } else {
-        updated = {
-          ...updated,
-          midSeasonWindowStep: dueStep,
-          midSeasonRumorsYear: dueStep === 2 ? career.year : updated.midSeasonRumorsYear,
-          activeRumors: [...rumors, ...(updated.activeRumors ?? [])].slice(0, 10),
-          newsFeed: [...news, ...updated.newsFeed].slice(0, 40),
-        };
+    }
+
+    // Advance simultaneous AI negotiations, bidding wars, mid-season swaps, and coherent rumors
+    if (updated.phase === 'RACE_HUB') {
+      const prevLogCount = updated.driverMarket?.transferLog.length ?? 0;
+      const marketStep = advanceDriverMarketRound(updated);
+      const marketNewsIds = new Set(marketStep.news.map((n) => n.id));
+      const seenNewsIds = new Set<string>();
+      const dedupedNewsFeed = marketStep.state.newsFeed
+        .filter((n) => {
+          if (seenNewsIds.has(n.id)) return false;
+          seenNewsIds.add(n.id);
+          return true;
+        })
+        .map((n) =>
+          marketNewsIds.has(n.id)
+            ? {
+                ...n,
+                eventType: n.eventType ?? ('transferencia' as const),
+                outlet: n.outlet ?? 'Box Rápido',
+                severity: n.severity ?? (n.highlight ? ('high' as const) : ('normal' as const)),
+                round: n.round ?? r.round,
+                year: n.year ?? career.year,
+              }
+            : n
+        )
+        .slice(0, 60);
+      const seenRumorIds = new Set<string>();
+      const dedupedRumors = (marketStep.state.activeRumors ?? [])
+        .filter((rm) => {
+          if (seenRumorIds.has(rm.id)) return false;
+          seenRumorIds.add(rm.id);
+          return true;
+        })
+        .slice(0, 12);
+      updated = {
+        ...marketStep.state,
+        activeRumors: dedupedRumors,
+        newsFeed: dedupedNewsFeed,
+      };
+      const newLogs = (updated.driverMarket?.transferLog ?? []).slice(
+        0,
+        Math.max(0, (updated.driverMarket?.transferLog.length ?? 0) - prevLogCount)
+      );
+      const bigMove = newLogs.find(
+        (l) => l.type === 'midseason_swap' || l.type === 'sacking' || l.type === 'academy_promotion'
+      );
+      if (bigMove) {
+        pushToast('Movimentação no Mercado', bigMove.headline);
+      } else if (marketStep.rumors.some((rm) => rm.kind === 'bidding_war')) {
+        const war = marketStep.rumors.find((rm) => rm.kind === 'bidding_war')!;
+        pushToast('Disputa de Equipes', war.headline);
       }
-      if (pulse.news.some((n) => n.highlight)) {
-        const top = pulse.news.find((n) => n.highlight)!;
-        pushToast('Mercado da Temporada', top.headline);
+
+      // Advance manufacturing queues (player + AI grid) and notify on completed parts
+      const devStep = advanceCarDevelopmentRound(updated);
+      updated = {
+        ...devStep.state,
+        newsFeed: [...devStep.news, ...devStep.state.newsFeed].slice(0, 40),
+      };
+      const playerCompleted = devStep.completed.filter((entry) => entry.isPlayerTeam);
+      if (playerCompleted.length > 0) {
+        const top = playerCompleted[0];
+        const title =
+          top.outcome === 'sucesso_total'
+            ? 'Peça Entregue na Pista!'
+            : top.outcome === 'sucesso_parcial'
+              ? 'Evolução Parcial Entregue'
+              : 'Falha de Correlação no P&D';
+        pushToast(title, `${top.componentLabel}: ${top.note}`);
+      }
+
+      // Advance dynamic F1 regulation prep & AI next-gen focus pivots
+      if (updated.tier === 'F1') {
+        const regStep = advanceRegulationRound(
+          updated,
+          getTeamStandings(updated).map((ts) => ts.team.id)
+        );
+        updated = {
+          ...regStep.state,
+          newsFeed: [...regStep.news, ...regStep.state.newsFeed].slice(0, 40),
+        };
+        if (regStep.news.length > 0) {
+          pushToast('Alerta de Regulamento', regStep.news[0].headline);
+        }
       }
     }
 
@@ -755,14 +822,6 @@ export default function App() {
         ...updated,
         flags: { ...updated.flags, dominant_champ_year: true },
       };
-    }
-
-    if (career.player.xp + xpGain > getXpBankCap(career)) {
-      const ov = career.player.xp + xpGain - getXpBankCap(career);
-      pushToast(
-        'Banco de XP cheio',
-        `Excedente (+${ov} XP) convertido em Popularidade (+${Math.max(1, Math.round(ov / 10))}).`
-      );
     }
 
     // Milestone-driven narrative events (instead of 55% post-race RNG)
@@ -876,13 +935,8 @@ export default function App() {
     }
 
     const evXpGain = effectiveOption.effects.xp
-      ? Math.max(20, Math.min(40, effectiveOption.effects.xp))
+      ? Math.max(0, Math.round(effectiveOption.effects.xp))
       : 0;
-    const evXp = applyXpWithOverflow(career.player.xp, evXpGain, getXpBankCap(career));
-    if (evXp.popGain > 0) {
-      nextStats.popularidade = Math.min(100, (nextStats.popularidade ?? 30) + evXp.popGain);
-      nextStats.fama = Math.min(100, (nextStats.fama ?? 30) + evXp.popGain);
-    }
 
     let updated: CareerState = {
       ...career,
@@ -901,7 +955,7 @@ export default function App() {
         : null,
       player: {
         ...career.player,
-        xp: evXp.nextXp,
+        xp: Math.max(0, career.player.xp + evXpGain),
         balance: Math.max(0, career.player.balance + balanceDelta),
         traits,
         stats: nextStats,
@@ -985,6 +1039,111 @@ export default function App() {
     soundFX.click();
   };
 
+  const handleStartComponentDev = (
+    componentId: CarComponentId,
+    scope: DevelopmentRisk,
+    shareWithMate: boolean
+  ) => {
+    if (!career) return;
+    const res = startComponentDevelopment(career, componentId, scope, shareWithMate);
+    if (!res.ok) {
+      pushToast('Projeto Bloqueado', res.message);
+      return;
+    }
+    let updated: CareerState = {
+      ...res.state,
+      tutorialStep: career.tutorialStep === 2 ? 3 : career.tutorialStep,
+    };
+    updated = evaluateAchievements(updated);
+    setCareer(updated);
+    pushToast('Projeto Iniciado', res.message);
+    soundFX.click();
+  };
+
+  const handleRushOrder = (orderId: string) => {
+    if (!career) return;
+    const res = rushManufacturingOrder(career, orderId);
+    if (!res.ok) {
+      pushToast('Não foi possível acelerar', res.message);
+      return;
+    }
+    setCareer(res.state);
+    pushToast('Fabricação Acelerada', res.message);
+    soundFX.click();
+  };
+
+  const handleCancelOrder = (orderId: string) => {
+    if (!career) return;
+    const res = cancelManufacturingOrder(career, orderId);
+    if (!res.ok) {
+      pushToast('Erro ao cancelar', res.message);
+      return;
+    }
+    setCareer(res.state);
+    pushToast('Projeto Cancelado', res.message);
+    soundFX.click();
+  };
+
+  const handleInvestInDepartment = (dept: CarDeptKey) => {
+    if (!career) return;
+    const res = investInDepartment(career, dept);
+    if (!res.ok) {
+      pushToast('Departamento Bloqueado', res.message);
+      return;
+    }
+    setCareer(res.state);
+    pushToast('Departamento Reforçado', res.message);
+    soundFX.click();
+  };
+
+  const handleRevertCorrelationIssue = (componentId: CarComponentId) => {
+    if (!career) return;
+    const res = revertCorrelationIssue(career, componentId);
+    if (!res.ok) {
+      pushToast('Não foi possível reverter', res.message);
+      return;
+    }
+    setCareer(res.state);
+    pushToast('Peça Revertida', res.message);
+    soundFX.click();
+  };
+
+  const handleReworkCorrelationIssue = (componentId: CarComponentId) => {
+    if (!career) return;
+    const res = reworkCorrelationIssue(career, componentId);
+    if (!res.ok) {
+      pushToast('Revisão Bloqueada', res.message);
+      return;
+    }
+    setCareer(res.state);
+    pushToast('Revisão na Fábrica', res.message);
+    soundFX.click();
+  };
+
+  const handleSetNextGenFocus = (focusPct: number) => {
+    if (!career) return;
+    const res = setPlayerNextGenFocus(career, focusPct);
+    if (!res.ok) {
+      pushToast('Indisponível', res.message);
+      return;
+    }
+    setCareer(res.state);
+    pushToast('Planejamento Atualizado', res.message);
+    soundFX.click();
+  };
+
+  const handleInvestNextGen = (mode: 'budget' | 'rp') => {
+    if (!career) return;
+    const res = investInNextGenCar(career, mode);
+    if (!res.ok) {
+      pushToast('Investimento Bloqueado', res.message);
+      return;
+    }
+    setCareer(res.state);
+    pushToast('Carro do Próximo Ano', res.message);
+    soundFX.click();
+  };
+
   const handleUpgradeFacility = (fac: keyof TeamFacilities) => {
     if (!career) return;
     const team = getPlayerTeam(career);
@@ -1055,28 +1214,22 @@ export default function App() {
     const { extraTraining } = getPersonalExpenseCosts(career.player.salary);
     if (career.player.balance < extraTraining) return;
 
-    const xpCap = getXpBankCap(career);
-    const trXp = applyXpWithOverflow(career.player.xp, EXTRA_TRAINING_XP, xpCap);
     setCareer({
       ...career,
       extraTrainingRoundKey: roundKey,
       player: {
         ...career.player,
         balance: career.player.balance - extraTraining,
-        xp: trXp.nextXp,
+        xp: Math.max(0, career.player.xp + EXTRA_TRAINING_XP),
         stats: {
           ...career.player.stats,
-          popularidade: Math.min(100, (career.player.stats.popularidade ?? 30) + trXp.popGain),
-          fama: Math.min(100, (career.player.stats.fama ?? 30) + trXp.popGain),
           formaFisica: Math.max(35, career.player.stats.formaFisica - EXTRA_TRAINING_FITNESS_COST),
         },
       },
     });
     pushToast(
       'Treino Extra Concluído!',
-      trXp.popGain > 0
-        ? `XP no limite (+${trXp.popGain} Popularidade) · -${EXTRA_TRAINING_FITNESS_COST}% de forma física.`
-        : `+${EXTRA_TRAINING_XP} XP · -${EXTRA_TRAINING_FITNESS_COST}% de forma física (não recupera antes da próxima corrida).`
+      `+${EXTRA_TRAINING_XP} XP · -${EXTRA_TRAINING_FITNESS_COST}% de forma física (não recupera antes da próxima corrida).`
     );
     soundFX.click();
   };
@@ -1200,6 +1353,11 @@ export default function App() {
     }
     if (tab === 'news') {
       setPaddockSubTab('news');
+      setActiveTab('paddock');
+      return;
+    }
+    if (tab === 'market') {
+      setPaddockSubTab('market');
       setActiveTab('paddock');
       return;
     }
@@ -1328,76 +1486,6 @@ export default function App() {
     pushToast(`Bem-vindo à ${offer.teamName}!`, `Temporada ${next.year} na ${next.tier} iniciada.`);
   };
 
-  const handleSignPlayerPreContract = () => {
-    if (!career || !career.playerPreContractOffer) return;
-    const pre = career.playerPreContractOffer;
-    const next: CareerState = {
-      ...career,
-      signedPlayerPreContract: pre,
-      playerPreContractOffer: null,
-      transferLog: [
-        {
-          id: `tr_pl_pre_${pre.id}`,
-          year: career.year,
-          round: career.round + 1,
-          tier: pre.tier,
-          kind: 'pre_contrato' as const,
-          driverId: career.player.id,
-          driverName: career.player.name,
-          fromTeamId: getPlayerTeam(career).id,
-          fromTeamName: getPlayerTeam(career).shortName,
-          toTeamId: pre.teamId,
-          toTeamName: pre.teamName,
-          competingTeamName: pre.competingTeamName,
-          salary: pre.salary,
-          reason: `Pré-contrato assinado para ${career.year + 1}; vínculo atual respeitado até o fim de ${career.year}.`,
-          headline: `${career.player.name} assina pré-contrato com a ${pre.teamName}`,
-        },
-        ...(career.transferLog ?? []),
-      ].slice(0, 40),
-      newsFeed: [
-        {
-          id: `news_pl_pre_ok_${pre.id}`,
-          dateLabel: `Mercado · ${career.year}`,
-          headline: `Oficial: ${career.player.name} acerta pré-contrato com a ${pre.teamName}`,
-          summary: `Você segue na ${getPlayerTeam(career).shortName} até o fim da temporada e assume a nova equipe em ${career.year + 1}.`,
-          category: 'Mercado' as const,
-          highlight: true,
-        },
-        ...career.newsFeed,
-      ].slice(0, 40),
-    };
-    setCareer(next);
-    pushToast('Pré-contrato assinado!', `Você correrá pela ${pre.teamName} em ${career.year + 1}.`);
-  };
-
-  const handleDeclinePlayerPreContract = () => {
-    if (!career || !career.playerPreContractOffer) return;
-    const pre = career.playerPreContractOffer;
-    const next: CareerState = {
-      ...career,
-      playerPreContractOffer: null,
-      transferLog: [
-        {
-          id: `tr_pl_ref_${pre.id}`,
-          year: career.year,
-          round: career.round + 1,
-          tier: pre.tier,
-          kind: 'recusa' as const,
-          driverId: career.player.id,
-          driverName: career.player.name,
-          toTeamId: pre.teamId,
-          toTeamName: pre.teamName,
-          reason: 'piloto optou por avaliar o mercado no fim da temporada',
-          headline: `${career.player.name} recusa pré-contrato da ${pre.teamName}`,
-        },
-        ...(career.transferLog ?? []),
-      ].slice(0, 40),
-    };
-    setCareer(next);
-    pushToast('Proposta recusada', `Você manteve o mercado aberto para o fim de ${career.year}.`);
-  };
-
   const handleRecruitProtege = () => {
     if (!career) return;
     const next = recruitJuniorProtege(career);
@@ -1465,6 +1553,65 @@ export default function App() {
     }
     setCareer(res.state);
     pushToast('Contratação Concluída', res.message);
+  };
+
+  const handleOwnerNegotiateDriver = (
+    driverId: string,
+    slotIdx: number,
+    params: {
+      offerSalaryK?: number;
+      years?: 1 | 2 | 3;
+      role?: 'Primeiro Piloto' | 'Segundo Piloto' | 'Igualdade';
+    }
+  ) => {
+    if (!career) {
+      return { ok: false, message: 'Carreira indisponível.' };
+    }
+    const res = ownerNegotiateDriverSigning(career, driverId, slotIdx, params);
+    setCareer(res.state);
+    pushToast(
+      res.ok ? 'Contrato Assinado' : res.refused ? 'Proposta Recusada' : 'Contratação Indisponível',
+      res.message
+    );
+    soundFX.click();
+    return {
+      ok: res.ok,
+      refused: res.refused,
+      counterSalary: res.counterSalary,
+      counterRole: res.counterRole,
+      message: res.message,
+    };
+  };
+
+  const handleOpenMarketNegotiation = (targetTeamId: string) => {
+    if (!career) return;
+    const res = openPlayerMarketNegotiation(career, targetTeamId);
+    setCareer(res.state);
+    pushToast(res.ok ? 'Negociação Aberta' : 'Mercado de Pilotos', res.message);
+    soundFX.click();
+  };
+
+  const handleMarketCounter = (negotiationId: string, terms: NegotiationTerms) => {
+    if (!career) return;
+    const res = submitPlayerMarketCounter(career, negotiationId, terms);
+    setCareer(res.state);
+    pushToast(res.ok ? 'Resposta Recebida' : 'Negociação', res.message);
+    soundFX.click();
+  };
+
+  const handleMarketDecline = (negotiationId: string) => {
+    if (!career) return;
+    setCareer(declinePlayerMarketNegotiation(career, negotiationId));
+    pushToast('Negociação Encerrada', 'Você retirou seu nome da mesa.');
+    soundFX.click();
+  };
+
+  const handleMarketSignPreContract = (negotiationId: string) => {
+    if (!career) return;
+    const res = signPlayerPreContract(career, negotiationId);
+    setCareer(res.state);
+    pushToast(res.ok ? 'Pré-Contrato Assinado!' : 'Mercado de Pilotos', res.message, res.ok);
+    soundFX.click();
   };
 
   const handleOwnerReleaseTeammate = (slotIdx: number) => {
@@ -1683,15 +1830,16 @@ export default function App() {
                       onDismissTutorial={() => setCareer({ ...career, tutorialStep: 0 })}
                     />
                   </Suspense>
-                ) : activeTab === 'paddock' || activeTab === 'feed' || activeTab === 'news' ? (
+                ) : activeTab === 'paddock' || activeTab === 'feed' || activeTab === 'news' || activeTab === 'market' ? (
                   <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-2 md:pt-8 pb-6 space-y-6">
                     <div className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-white/[0.08]">
                       <h1 className="apex-screen-title text-white">Paddock</h1>
-                      <div className="flex p-1 rounded-lg bg-white/5 border border-white/10">
+                      <div className="flex flex-wrap p-1 rounded-lg bg-white/5 border border-white/10 gap-0.5">
                         {([
                           ['news', 'Notícias'],
                           ['social', 'Social'],
                           ['rumors', `Rumores (${(career.activeRumors ?? []).length})`],
+                          ['market', 'Mercado'],
                         ] as const).map(([id, label]) => (
                           <button
                             key={id}
@@ -1708,7 +1856,16 @@ export default function App() {
                     </div>
 
                     <Suspense fallback={LazyFallback}>
-                      {paddockSubTab === 'social' ? (
+                      {paddockSubTab === 'market' ? (
+                        <DriverMarketView
+                          state={career}
+                          onStartRace={handleStartRaceWeekend}
+                          onOpenNegotiation={handleOpenMarketNegotiation}
+                          onSubmitCounter={handleMarketCounter}
+                          onDeclineNegotiation={handleMarketDecline}
+                          onSignPreContract={handleMarketSignPreContract}
+                        />
+                      ) : paddockSubTab === 'social' ? (
                         <SocialFeedView
                           state={career}
                           embedded
@@ -1716,80 +1873,7 @@ export default function App() {
                           onSocialChoice={handleSocialChoice}
                         />
                       ) : paddockSubTab === 'rumors' ? (
-                        <div className="py-2 space-y-5">
-                          {/* Player Pre-Contract Offer */}
-                          {career.playerPreContractOffer && !career.signedPlayerPreContract && (
-                            <div className="p-4 rounded-xl bg-white/[0.06] border border-white/25 space-y-3">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex items-center gap-2">
-                                  <span
-                                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                                    style={{ backgroundColor: career.playerPreContractOffer.teamColor }}
-                                  />
-                                  <span className="text-sm font-bold text-white">
-                                    Pré-contrato recebido: {career.playerPreContractOffer.teamName}
-                                  </span>
-                                </div>
-                                <span className="text-xs font-mono-num text-emerald-400 font-bold">
-                                  US$ {(career.playerPreContractOffer.salary / 1000).toFixed(1).replace('.', ',')}M/ano · {career.playerPreContractOffer.years}A
-                                </span>
-                              </div>
-                              <p className="text-xs text-slate-200 leading-relaxed">
-                                {career.playerPreContractOffer.contractReason} {career.playerPreContractOffer.managerNote}
-                              </p>
-                              <div className="flex flex-wrap gap-2">
-                                <button
-                                  type="button"
-                                  onClick={handleSignPlayerPreContract}
-                                  className="min-h-[42px] px-4 rounded-lg text-sm font-semibold text-white cursor-pointer"
-                                  style={{ backgroundColor: career.playerPreContractOffer.teamColor }}
-                                >
-                                  Assinar pré-contrato
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={handleDeclinePlayerPreContract}
-                                  className="min-h-[42px] px-4 rounded-lg bg-white/10 hover:bg-white/15 text-sm font-semibold text-slate-200 cursor-pointer"
-                                >
-                                  Recusar
-                                </button>
-                              </div>
-                            </div>
-                          )}
-
-                          {/* Active Signed Pre-Contracts */}
-                          {((career.signedPlayerPreContract) || (career.preContracts ?? []).some((pc) => pc.status === 'assinado')) && (
-                            <div className="space-y-2">
-                              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                                Pré-contratos confirmados ({career.year + 1})
-                              </h3>
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                                {career.signedPlayerPreContract && (
-                                  <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
-                                    <div className="text-sm font-bold text-white">
-                                      Você → {career.signedPlayerPreContract.teamName}
-                                    </div>
-                                    <p className="text-xs text-slate-200 mt-0.5">
-                                      {career.signedPlayerPreContract.role} · {career.signedPlayerPreContract.years}A (apresentação em {career.year + 1})
-                                    </p>
-                                  </div>
-                                )}
-                                {(career.preContracts ?? [])
-                                  .filter((pc) => pc.status === 'assinado')
-                                  .map((pc) => (
-                                    <div key={pc.id} className="p-3 rounded-xl bg-white/[0.04] border border-white/15">
-                                      <div className="flex items-center justify-between gap-2 text-sm font-bold text-white">
-                                        <span>{pc.driverName}: {pc.fromTeamName} → {pc.toTeamName}</span>
-                                        <span className="text-xs text-emerald-400 shrink-0">{pc.targetYear}</span>
-                                      </div>
-                                      <p className="text-xs text-slate-300 mt-0.5">{pc.reason}</p>
-                                    </div>
-                                  ))}
-                              </div>
-                            </div>
-                          )}
-
-                          {/* Rumors */}
+                        <div className="py-2 space-y-3">
                           {(career.activeRumors ?? []).length === 0 ? (
                             <div className="py-10 px-4 text-center flex flex-col items-center gap-3">
                               <MessageSquare className="w-8 h-8 text-slate-400" />
@@ -1807,68 +1891,48 @@ export default function App() {
                             </div>
                           ) : (
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                              {(career.activeRumors ?? []).map((rm) => (
-                                <div key={rm.id} className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
-                                  <div className="flex items-center justify-between gap-2 text-xs mb-1">
-                                    <span className="font-semibold text-white">
-                                      {rm.kind === 'player_interest'
-                                        ? 'Interesse em você'
-                                        : rm.kind === 'veteran_retire'
-                                          ? 'Aposentadoria'
-                                          : rm.kind === 'bidding_war'
-                                            ? 'Disputa entre equipes'
-                                            : rm.kind === 'academy_promo'
-                                              ? 'Academia'
-                                              : rm.kind === 'pre_contract'
-                                                ? 'Pré-contrato'
-                                                : 'Mercado IA'}
-                                    </span>
-                                    <span className="text-slate-400 capitalize">
-                                      {rm.confidence ? `Confiança ${rm.confidence} · ` : ''}
-                                      {rm.status}
-                                    </span>
-                                  </div>
-                                  <div className="text-sm font-bold text-white leading-snug">{rm.headline}</div>
-                                  <p className="text-xs text-slate-300 mt-1 leading-relaxed">{rm.summary}</p>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-
-                          {/* Recent Market Transactions Log */}
-                          {(career.transferLog ?? []).length > 0 && (
-                            <div className="space-y-2 pt-3 border-t border-white/[0.08]">
-                              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                                Movimentações recentes
-                              </h3>
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                                {(career.transferLog ?? []).slice(0, 8).map((tr) => (
-                                  <div key={tr.id} className="p-3 rounded-xl bg-white/[0.025] border border-white/[0.08]">
-                                    <div className="flex items-center justify-between gap-2 text-xs mb-0.5">
-                                      <span className={`font-semibold ${tr.kind === 'demissao' || tr.kind === 'recusa' ? 'text-red-400' : tr.kind === 'pre_contrato' || tr.kind === 'promocao_academia' ? 'text-emerald-400' : 'text-white'}`}>
-                                        {tr.kind === 'demissao'
-                                          ? 'Demissão'
-                                          : tr.kind === 'recusa'
-                                            ? 'Recusa'
-                                            : tr.kind === 'disputa'
-                                              ? 'Disputa vencida'
-                                              : tr.kind === 'pre_contrato'
-                                                ? 'Pré-contrato'
-                                                : tr.kind === 'promocao_academia'
-                                                  ? 'Promoção da academia'
-                                                  : tr.kind === 'aposentadoria'
-                                                    ? 'Aposentadoria'
-                                                    : 'Transferência'}
-                                      </span>
-                                      <span className="text-slate-400">
-                                        {tr.year}{tr.round ? ` · E${tr.round}` : ''}
+                              {(career.activeRumors ?? []).map((rm) => {
+                                const kindLabel =
+                                  rm.kind === 'player_interest'
+                                    ? 'Interesse em você'
+                                    : rm.kind === 'veteran_retire'
+                                      ? 'Aposentadoria'
+                                      : rm.kind === 'midseason_swap'
+                                        ? 'Troca na temporada'
+                                        : rm.kind === 'bidding_war'
+                                          ? 'Disputa entre equipes'
+                                          : rm.kind === 'academy_promo'
+                                            ? 'Promoção de academia'
+                                            : rm.kind === 'hot_seat'
+                                              ? 'Assento em risco'
+                                              : 'Mercado IA';
+                                return (
+                                  <div key={rm.id} className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10 space-y-1.5">
+                                    <div className="flex items-center justify-between gap-2 text-xs">
+                                      <span className="font-semibold text-white">{kindLabel}</span>
+                                      <span className="text-slate-400 font-mono-num">
+                                        {typeof rm.confidencePct === 'number' ? `${rm.confidencePct}% · ` : ''}
+                                        <span className="capitalize">{rm.status}</span>
                                       </span>
                                     </div>
-                                    <div className="text-sm font-semibold text-white leading-snug">{tr.headline}</div>
-                                    <p className="text-xs text-slate-300 mt-0.5">{tr.reason}</p>
+                                    <div className="text-sm font-bold text-white leading-snug">{rm.headline}</div>
+                                    <p className="text-xs text-slate-300 leading-relaxed">{rm.summary}</p>
+                                    {typeof rm.confidencePct === 'number' && (
+                                      <div className="h-1 rounded-full bg-white/10 overflow-hidden">
+                                        <div
+                                          className="h-full rounded-full"
+                                          style={{ width: `${Math.max(8, Math.min(100, rm.confidencePct))}%`, backgroundColor: accent }}
+                                        />
+                                      </div>
+                                    )}
+                                    {rm.reason && (
+                                      <p className="text-[11px] text-slate-400 pt-1 border-t border-white/[0.06]">
+                                        Motivo: {rm.reason}
+                                      </p>
+                                    )}
                                   </div>
-                                ))}
-                              </div>
+                                );
+                              })}
                             </div>
                           )}
                         </div>
@@ -1936,6 +2000,14 @@ export default function App() {
                           onStartRace={handleStartRaceWeekend}
                           onNavigate={handleNavigate}
                           onUpgradeCar={handleUpgradeCar}
+                          onStartComponentDev={handleStartComponentDev}
+                          onRushOrder={handleRushOrder}
+                          onCancelOrder={handleCancelOrder}
+                          onInvestDepartment={handleInvestInDepartment}
+                          onRevertCorrelation={handleRevertCorrelationIssue}
+                          onReworkCorrelation={handleReworkCorrelationIssue}
+                          onSetNextGenFocus={handleSetNextGenFocus}
+                          onInvestNextGen={handleInvestNextGen}
                           onUpgradeFacility={handleUpgradeFacility}
                           onUpgradeSkill={handleUpgradeSkill}
                           onBuyExtraTraining={handleBuyExtraTraining}
@@ -1990,6 +2062,7 @@ export default function App() {
                           onStartRace={handleStartRaceWeekend}
                           onActivateOwnerMode={handleActivateOwnerMode}
                           onOwnerHireDriver={handleOwnerHireDriver}
+                          onOwnerNegotiateDriver={handleOwnerNegotiateDriver}
                           onOwnerReleaseTeammate={handleOwnerReleaseTeammate}
                           onOwnerUpgradeStaff={handleOwnerUpgradeStaff}
                           onOwnerUpgradeFacility={handleOwnerUpgradeFacility}

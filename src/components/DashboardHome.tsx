@@ -222,7 +222,7 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
       return {
         label: 'Evolução',
         title: 'Upgrade de habilidade disponível',
-        meta: `${state.player.xp} XP prontos para investir`,
+        meta: `${state.player.xp.toLocaleString('pt-BR')} XP prontos para investir`,
         actionLabel: 'Habilidades',
         onClick: () => onNavigate('career'),
       };

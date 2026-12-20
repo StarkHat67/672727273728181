@@ -16,7 +16,6 @@ import {
   getRaceXpGain,
   getSkillUpgradeCost,
   getTierSkillCap,
-  getXpBankCap,
   mulberry32,
   validateCareerIntegrity,
 } from '../src/engine/careerEngine';
@@ -163,14 +162,13 @@ function buyPersonalSupport(state: CareerState): CareerState {
     next.player.balance >= costs.extraTraining * 4 &&
     next.player.stats.formaFisica >= 82
   ) {
-    const xpCap = getXpBankCap(next);
     next = {
       ...next,
       extraTrainingRoundKey: roundKey,
       player: {
         ...next.player,
         balance: next.player.balance - costs.extraTraining,
-        xp: Math.min(xpCap, next.player.xp + EXTRA_TRAINING_XP),
+        xp: next.player.xp + EXTRA_TRAINING_XP,
         stats: {
           ...next.player.stats,
           formaFisica: Math.max(35, next.player.stats.formaFisica - EXTRA_TRAINING_FITNESS_COST),
@@ -316,7 +314,6 @@ function simulateOrganicRace(state: CareerState, roundIdx: number): CareerState 
   const repDelta = result.finishPos === 1 ? 3 : result.finishPos <= 3 ? 2 : result.finishPos <= 10 ? 1 : result.dnf ? -1 : 0;
   const didExtraTraining = state.extraTrainingRoundKey === `${state.year}_${state.round}`;
   const physDelta = didExtraTraining ? 0 : -2 + team.facilities.academia + (state.hasPersonalPhysio ? 3 : 0);
-  const xpCap = getXpBankCap(state);
 
   let nextState: CareerState = {
     ...state,
@@ -327,7 +324,7 @@ function simulateOrganicRace(state: CareerState, roundIdx: number): CareerState 
     resourcePoints: state.resourcePoints + rpGain,
     player: {
       ...state.player,
-      xp: Math.min(xpCap, state.player.xp + xpGain),
+      xp: state.player.xp + xpGain,
       balance: state.player.balance + perRaceSalary + winBonus,
       stats: {
         ...state.player.stats,

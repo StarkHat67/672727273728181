@@ -113,7 +113,7 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
     {
       id: 'career_hub',
       label: 'Carreira & Habilidades',
-      subtitle: `${state.player.xp} XP · Troféus, conquistas, academia${state.player.isOwnerModeUnlocked ? ' e Dono' : ''}`,
+      subtitle: `${state.player.xp.toLocaleString('pt-BR')} XP · Troféus, conquistas, academia${state.player.isOwnerModeUnlocked ? ' e Dono' : ''}`,
       icon: <Zap className="w-5 h-5" style={{ color: team.primaryColor }} />,
       badge: hasSkillUpgrade ? 'Evoluir' : undefined,
       action: () => handleSelect('career'),

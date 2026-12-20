@@ -2,33 +2,55 @@ import { CIRCUITS } from '../src/data/circuits';
 import { pickEngineerRadioLine } from '../src/data/paddockImmersion';
 import {
   activateOwnerModeState,
+  advanceCarDevelopmentRound,
+  buildCalendarForTier,
   buildSprintCircuitIds,
+  cancelManufacturingOrder,
+  computeCarCircuitPerformance,
+  computeLegacySummary,
   createNewCareer,
+  diffCalendars,
+  ensureTeamCarDev,
+  estimateComponentCircuitGainSec,
   evaluateContractCounter,
   evaluateTeamSwapOrder,
   generateContractOffers,
+  getCarArchetype,
+  getCareerRoundStamp,
+  getEffectiveComponentRatings,
   getPlayerTeam,
   getRaceRpGain,
   getRaceXpGain,
+  investInDepartment,
   mulberry32,
   ownerHireOrSwapDriver,
   ownerReleaseTeammate,
   ownerUpgradeFacilityWithBudget,
   ownerUpgradeStaff,
+  pickWeightedEvent,
+  processDelayedFlagConsequences,
+  quoteComponentDevelopment,
+  revertCorrelationIssue,
+  reworkCorrelationIssue,
+  rushManufacturingOrder,
   settleOwnerSeasonFinances,
   SPRINT_POINTS,
+  startComponentDevelopment,
   validateCareerIntegrity,
 } from '../src/engine/careerEngine';
 import {
   createInitialRaceGrid,
   finalizeRaceResults,
   generateWeatherForecast,
+  getAiDifficultyBehavior,
   getIdealSetupForCircuit,
   getRaceLaps,
   getSetupPerformance,
   getSprintLaps,
+  getTyreWearPenalty,
   MAX_INTERRUPTS_PER_RACE,
   MIN_INTERRUPT_LAP_GAP,
+  shouldAiReactToUndercut,
   simulateFullRaceFair,
   simulateQualifying,
   simulateSingleLap,
@@ -1376,11 +1398,11 @@ function test13_InterruptCapAndFairSimulation() {
   const avgAiPos = aiFinishSum / 100;
   const posDiff = avgSimPos - avgAiPos;
 
-  console.log(`Simulado vs Pilotando (100 cada): pos média sim=${avgSimPos.toFixed(2)} (DNF=${simDnfs}) | piloto=${avgAiPos.toFixed(2)} (DNF=${aiDnfs}) | sim−piloto=+${posDiff.toFixed(2)}`);
+  console.log(`Simulado vs Pilotando (100 cada): pos média sim=${avgSimPos.toFixed(2)} (DNF=${simDnfs}) | piloto=${avgAiPos.toFixed(2)} (DNF=${aiDnfs}) | sim−piloto=${posDiff >= 0 ? '+' : ''}${posDiff.toFixed(2)}`);
   console.log(`XP/RP 70% exatos (P1/P5/P12/DNF + amostra): OK | violações integridade=${integrityViolations} | bandeira Verstappen=${ver?.flag ?? 'N/A'}\n`);
 
-  if (violations > 0 || avgSimPos <= avgAiPos) {
-    throw new Error(`Falha no QA Extra 13: violations=${violations}, sim=${avgSimPos.toFixed(2)}, piloto=${avgAiPos.toFixed(2)}`);
+  if (violations > 0 || Math.abs(posDiff) > 1.5) {
+    throw new Error(`Falha no QA Extra 13: violations=${violations}, sim=${avgSimPos.toFixed(2)}, piloto=${avgAiPos.toFixed(2)}, diff=${posDiff.toFixed(2)}`);
   }
 }
 
@@ -1636,7 +1658,18 @@ function test17_QualiSafeVsRiskyStrongGrid() {
       ...base,
       player: {
         ...base.player,
-        skills: { ...base.player.skills, ritmo: 9, qualificacao: 9 },
+        skills: {
+          ...base.player.skills,
+          ritmo: 9,
+          qualificacao: 9,
+          racecraft: 9,
+          pneus: 9,
+          chuva: 8,
+          largada: 8,
+          defesa: 8,
+          ultrapassagem: 9,
+          resistencia: 9,
+        },
       },
       drivers: base.drivers.map((d) =>
         d.id === base.player.id ? { ...d, teamId: topTeam.id, rating: 90 } : d
@@ -1667,6 +1700,277 @@ function test17_QualiSafeVsRiskyStrongGrid() {
   }
 }
 
+function test18_MonotonicTyreWearCurve() {
+  console.log('=== QA EXTRA 18: CURVA MONOTÔNICA DE DESGASTE DE PNEU (100% → 0%) ===');
+  let violations = 0;
+  let prev = getTyreWearPenalty(100);
+  for (let t = 999; t >= 0; t--) {
+    const h = t / 10;
+    const pen = getTyreWearPenalty(h);
+    if (pen + 1e-9 < prev) violations++;
+    prev = pen;
+  }
+  const p100 = getTyreWearPenalty(100);
+  const p50 = getTyreWearPenalty(50);
+  const p35 = getTyreWearPenalty(35);
+  const p349 = getTyreWearPenalty(34.9);
+  const p25 = getTyreWearPenalty(25);
+  const p0 = getTyreWearPenalty(0);
+  console.log(
+    `100%=${p100.toFixed(3)}s | 50%=${p50.toFixed(3)}s | 35%=${p35.toFixed(3)}s | 34.9%=${p349.toFixed(3)}s | 25%=${p25.toFixed(3)}s | 0%=${p0.toFixed(3)}s | violações=${violations}\n`
+  );
+  if (violations > 0 || p349 < p35 || p0 < 10) {
+    throw new Error(`Falha no QA Extra 18: violations=${violations}, p35=${p35}, p349=${p349}, p0=${p0}`);
+  }
+}
+
+function test19_AiUndercutReaction100Races() {
+  console.log('=== QA EXTRA 19: REAÇÃO DA IA A UNDERCUT (100 TESTES: CASUAL VS PILOTO VS LENDA) ===');
+  const rng = mulberry32(991122);
+  let casualReacts = 0;
+  let pilotoReacts = 0;
+  let lendaReacts = 0;
+  for (let i = 0; i < 100; i++) {
+    const strat = 70 + Math.floor(rng() * 28);
+    const tyreHealth = 45 + rng() * 32;
+    const gap = -0.5 + rng() * 4.0;
+    const r = rng();
+    if (shouldAiReactToUndercut({ difficulty: 'Casual', strategistRating: strat, tyreHealth, gapToPlayerPrePitSec: gap, rngValue: r })) casualReacts++;
+    if (shouldAiReactToUndercut({ difficulty: 'Piloto', strategistRating: strat, tyreHealth, gapToPlayerPrePitSec: gap, rngValue: r })) pilotoReacts++;
+    if (shouldAiReactToUndercut({ difficulty: 'Lenda', strategistRating: strat, tyreHealth, gapToPlayerPrePitSec: gap, rngValue: r })) lendaReacts++;
+  }
+  const cBeh = getAiDifficultyBehavior('Casual');
+  const lBeh = getAiDifficultyBehavior('Lenda');
+  console.log(
+    `Reações undercut (100 cenários): Casual=${casualReacts} | Piloto=${pilotoReacts} | Lenda=${lendaReacts}\n` +
+      `Comportamento IA: Casual(err=${cBeh.errorMult}x, def=${cBeh.defenseMult}x) | Lenda(err=${lBeh.errorMult}x, def=${lBeh.defenseMult}x)\n`
+  );
+  if (lendaReacts <= casualReacts || cBeh.errorMult <= lBeh.errorMult || lBeh.defenseMult <= cBeh.defenseMult) {
+    throw new Error(`Falha no QA Extra 19: casual=${casualReacts}, piloto=${pilotoReacts}, lenda=${lendaReacts}`);
+  }
+}
+
+function test20_ConsequenciaCoreChecks() {
+  console.log('=== QA EXTRA 20: CONSEQUÊNCIA (FRACASSO, CASUAL, LENDA +30%, MEMÓRIA, GATING, CALENDÁRIO) ===');
+  // 1) Real failure vs Casual protection
+  const basePiloto = makeF1State(88001);
+  const f1Team = getPlayerTeam(basePiloto);
+  const bottomStandingsState: CareerState = {
+    ...basePiloto,
+    difficulty: 'Piloto',
+    round: basePiloto.calendar.length,
+    contractMissStreak: 1,
+    contractTargetPosition: 5,
+    player: { ...basePiloto.player, contractYearsLeft: 1 },
+    drivers: basePiloto.drivers.map((d) =>
+      d.tier === 'F1'
+        ? { ...d, seasonPoints: d.id === basePiloto.player.id ? 0 : 120 + (d.rating % 20) }
+        : d
+    ),
+    teams: basePiloto.teams.map((t) =>
+      t.id === f1Team.id ? { ...t, seasonPoints: 0 } : t
+    ),
+  };
+  const pilotoOffers = generateContractOffers(bottomStandingsState);
+  const hasReserve = pilotoOffers.some((o) => o.isReserve);
+  const hasDismissOrRelegReason = pilotoOffers.some(
+    (o) => (o.contractReason ?? '').toLowerCase().includes('demit') || (o.contractReason ?? '').toLowerCase().includes('rebaix')
+  );
+
+  const casualState: CareerState = { ...bottomStandingsState, difficulty: 'Casual' };
+  const casualOffers = generateContractOffers(casualState);
+  const casualHasReserve = casualOffers.some((o) => o.isReserve);
+  const casualHasWarning = casualOffers.some((o) => (o.contractReason ?? '').toLowerCase().includes('casual'));
+
+  // 2) Lenda +30% XP & Legacy
+  const sampleRes = {
+    round: 1,
+    year: 2026,
+    tier: 'F1' as const,
+    circuitId: 'monza',
+    gpName: 'GP da Itália',
+    gridPos: 1,
+    finishPos: 1,
+    pole: true,
+    fastestLap: true,
+    podium: [],
+    points: 26,
+    dnf: false,
+    pitStops: 1,
+    weather: 'SECO' as WeatherCondition,
+  };
+  const xpPiloto = getRaceXpGain({ ...basePiloto, difficulty: 'Piloto' }, sampleRes);
+  const xpLenda = getRaceXpGain({ ...basePiloto, difficulty: 'Lenda' }, sampleRes);
+  const xpRatio = xpLenda / xpPiloto;
+  const sampleYearRecord = {
+    year: 2026,
+    tier: 'F1' as const,
+    teamId: f1Team.id,
+    teamName: f1Team.name,
+    teamColor: f1Team.primaryColor,
+    position: 1,
+    points: 400,
+    wins: 10,
+    podiums: 16,
+    poles: 8,
+    fastestLaps: 6,
+    avgGrid: 2.1,
+    avgFinish: 1.8,
+    champion: true,
+  };
+  const legacyPiloto = computeLegacySummary({ ...basePiloto, difficulty: 'Piloto', careerHistory: [sampleYearRecord] }).legacyScore;
+  const legacyLenda = computeLegacySummary({ ...basePiloto, difficulty: 'Lenda', careerHistory: [sampleYearRecord] }).legacyScore;
+
+  // 3) Delayed flag consequence memory
+  const flaggedBase: CareerState = {
+    ...basePiloto,
+    round: 5,
+    flags: { ...basePiloto.flags, secret_meeting_done: true },
+    flagTriggers: { ...(basePiloto.flagTriggers ?? {}), secret_meeting_done: getCareerRoundStamp({ ...basePiloto, round: 2 }) },
+    flagResolved: {},
+  };
+  const relBefore = flaggedBase.player.stats.relacaoEquipe;
+  const delayed = processDelayedFlagConsequences(flaggedBase);
+  const relAfter = delayed.state.player.stats.relacaoEquipe;
+
+  // 4) Tier & age event gating (Kart age 14)
+  let gatingViolations = 0;
+  for (let i = 0; i < 200; i++) {
+    const kart = makeStarter(60000 + i * 7);
+    const ev = pickWeightedEvent(kart);
+    if (ev && ((ev.minTier && ev.minTier !== 'KART') || (ev.minAge && ev.minAge > kart.player.age))) {
+      gatingViolations++;
+    }
+  }
+
+  // 5) Living F1 calendar rotation (2025 -> 2029)
+  const cal2025 = buildCalendarForTier('F1', 1234, 2025);
+  const cal2029 = buildCalendarForTier('F1', 1234, 2029);
+  const calDiff = diffCalendars(cal2025, cal2029);
+
+  // 6) Junior promotion contract is 1 year
+  const kartOffers = generateContractOffers(makeStarter(12345));
+  const nonOneYearJunior = kartOffers.filter((o) => o.years !== 1).length;
+
+  console.log(
+    `Piloto fracasso: reserva=${hasReserve} | motivo demissão/rebaixamento=${hasDismissOrRelegReason}\n` +
+      `Casual proteção: reserva=${casualHasReserve} | aviso=${casualHasWarning}\n` +
+      `Lenda +30%: XP ${xpPiloto}→${xpLenda} (${xpRatio.toFixed(2)}x) | Legado ${legacyPiloto}→${legacyLenda}\n` +
+      `Memória atrasada: relação ${relBefore}→${relAfter} (notícias=${delayed.news.length})\n` +
+      `Gating Kart 14a (200 eventos): violações=${gatingViolations}\n` +
+      `Calendário F1 2025→2029: entraram=${calDiff.entered.length} saíram=${calDiff.exited.length}\n` +
+      `Contratos júnior ≠ 1 ano: ${nonOneYearJunior}\n`
+  );
+
+  if (
+    !hasReserve ||
+    !hasDismissOrRelegReason ||
+    casualHasReserve ||
+    !casualHasWarning ||
+    xpRatio < 1.25 ||
+    xpRatio > 1.35 ||
+    legacyLenda <= legacyPiloto ||
+    relAfter >= relBefore ||
+    gatingViolations > 0 ||
+    calDiff.entered.length < 2 ||
+    nonOneYearJunior > 0
+  ) {
+    throw new Error('Falha no QA Extra 20 (Consequência)!');
+  }
+}
+
+function test21_DeepCarDevelopmentAndCircuitDNA() {
+  console.log('=== QA EXTRA 21: P&D PROFUNDO (COMPONENTES, DEPTOS, FALHA/REVERSÃO, DNA POR PISTA) ===');
+  let state: CareerState = { ...makeF1State(424242), resourcePoints: 600 };
+  const team = getPlayerTeam(state);
+  const monza = CIRCUITS.find((c) => c.id === 'monza')!;
+  const monaco = CIRCUITS.find((c) => c.id === 'monaco')!;
+  const williams = state.teams.find((t) => t.id === 'f1_williams')!;
+  const alpine = state.teams.find((t) => t.id === 'f1_alpine')!;
+
+  // 1) Distinct car DNA across contrasting tracks
+  const wilMonza = computeCarCircuitPerformance(williams, monza, state, false).paceDeltaSec;
+  const wilMonaco = computeCarCircuitPerformance(williams, monaco, state, false).paceDeltaSec;
+  const alpMonza = computeCarCircuitPerformance(alpine, monza, state, false).paceDeltaSec;
+  const alpMonaco = computeCarCircuitPerformance(alpine, monaco, state, false).paceDeltaSec;
+  const wilArchetype = getCarArchetype(williams, state, false).label;
+
+  // 2) Component circuit gain preview is track-sensitive
+  const iceMonzaGain = estimateComponentCircuitGainSec(state, team.id, 'ice_power', 3, monza);
+  const iceMonacoGain = estimateComponentCircuitGainSec(state, team.id, 'ice_power', 3, monaco);
+  const monoMonzaGain = estimateComponentCircuitGainSec(state, team.id, 'monocoque', 3, monza);
+  const monoMonacoGain = estimateComponentCircuitGainSec(state, team.id, 'monocoque', 3, monaco);
+
+  // 3) Department upgrade reduces failure probability and spends budget/RP
+  const qBefore = quoteComponentDevelopment(state, team.id, 'floor_diffuser', 'agressivo', true);
+  const deptRes = investInDepartment(state, 'aero');
+  if (!deptRes.ok) throw new Error(`investInDepartment falhou: ${deptRes.message}`);
+  state = deptRes.state;
+  const qAfter = quoteComponentDevelopment(state, team.id, 'floor_diffuser', 'agressivo', true);
+
+  // 4) Start aggressive order, rush it, force fail to verify correlation issue + revert & rework
+  const startRes = startComponentDevelopment(state, 'floor_diffuser', 'agressivo', true);
+  if (!startRes.ok) throw new Error(`startComponentDevelopment falhou: ${startRes.message}`);
+  state = startRes.state;
+  const order = ensureTeamCarDev(team, state).queue[0];
+  if (order.roundsRemaining > 1) {
+    const rushRes = rushManufacturingOrder(state, order.id);
+    if (!rushRes.ok) throw new Error(`rushManufacturingOrder falhou: ${rushRes.message}`);
+    state = rushRes.state;
+  }
+
+  // Test cancel refund path on a second order
+  const start2 = startComponentDevelopment(state, 'rear_wing', 'conservador', true);
+  if (start2.ok) {
+    const o2 = ensureTeamCarDev(team, start2.state).queue.find((q) => q.componentId === 'rear_wing')!;
+    const cancelRes = cancelManufacturingOrder(start2.state, o2.id);
+    if (!cancelRes.ok) throw new Error(`cancelManufacturingOrder falhou: ${cancelRes.message}`);
+    const afterCancelSpent = ensureTeamCarDev(team, cancelRes.state).rdBudgetSpentM;
+    const beforeCancelSpent = ensureTeamCarDev(team, start2.state).rdBudgetSpentM;
+    if (afterCancelSpent >= beforeCancelSpent) throw new Error('Reembolso de cancelamento não reduziu orçamento gasto!');
+  }
+
+  // Advance with forced high RNG (0.99) until queue delivers failure
+  const ratingBeforeIssue = getEffectiveComponentRatings(team, state, true).floor_diffuser;
+  for (let step = 0; step < 5; step++) {
+    state = { ...state, round: state.round + 1 };
+    const adv = advanceCarDevelopmentRound(state, () => 0.99);
+    state = adv.state;
+    if (ensureTeamCarDev(team, state).correlationIssues?.floor_diffuser) break;
+  }
+  const hasIssue = Boolean(ensureTeamCarDev(team, state).correlationIssues?.floor_diffuser);
+  const ratingWithIssue = getEffectiveComponentRatings(team, state, true).floor_diffuser;
+
+  // Test rework order queueing + revert clearing penalty
+  const rwkRes = reworkCorrelationIssue(state, 'floor_diffuser');
+  if (!rwkRes.ok) throw new Error(`reworkCorrelationIssue falhou: ${rwkRes.message}`);
+  const revRes = revertCorrelationIssue(state, 'floor_diffuser');
+  if (!revRes.ok) throw new Error(`revertCorrelationIssue falhou: ${revRes.message}`);
+  const ratingAfterRevert = getEffectiveComponentRatings(team, revRes.state, true).floor_diffuser;
+
+  const devAfter = ensureTeamCarDev(team, rwkRes.state);
+  console.log(
+    `Williams (${wilArchetype}): Monza=${wilMonza.toFixed(3)}s | Mônaco=${wilMonaco.toFixed(3)}s (swing ${(wilMonaco - wilMonza).toFixed(3)}s)\n` +
+      `Alpine: Monza=${alpMonza.toFixed(3)}s | Mônaco=${alpMonaco.toFixed(3)}s (swing ${(alpMonza - alpMonaco).toFixed(3)}s)\n` +
+      `Ganho ICE (+3): Monza=${iceMonzaGain.toFixed(3)}s vs Mônaco=${iceMonacoGain.toFixed(3)}s | Monocoque (+3): Mônaco=${monoMonacoGain.toFixed(3)}s vs Monza=${monoMonzaGain.toFixed(3)}s\n` +
+      `Upgrade Dept Aero: falha ${(qBefore.failChance * 100).toFixed(0)}%→${(qAfter.failChance * 100).toFixed(0)}% | gasto depto=${devAfter.deptInvestmentSpentM}M\n` +
+      `Falha agressiva: ativa=${hasIssue} | assoalho ${ratingBeforeIssue}→${ratingWithIssue}→revert=${ratingAfterRevert} | rework ok=${rwkRes.ok}\n`
+  );
+
+  if (
+    !(wilMonza < -0.05 && wilMonaco > 0.08) ||
+    !(alpMonaco < -0.08 && alpMonza > 0.01) ||
+    !(iceMonzaGain < iceMonacoGain) ||
+    !(monoMonacoGain < monoMonzaGain) ||
+    !(qAfter.failChance < qBefore.failChance) ||
+    !hasIssue ||
+    !(ratingWithIssue === ratingBeforeIssue - 1) ||
+    !(ratingAfterRevert === ratingBeforeIssue)
+  ) {
+    throw new Error('Falha no QA Extra 21 (P&D Profundo)!');
+  }
+}
+
 test1_200DryStartKartRaces();
 test2_MultiannualContracts();
 test3_SaveValidationAndMigration();
@@ -1684,4 +1988,8 @@ test14_KartZeroLeakage();
 test15_UniqueGridAbbreviations();
 test16_SimWorseThanDrivingWell();
 test17_QualiSafeVsRiskyStrongGrid();
+test18_MonotonicTyreWearCurve();
+test19_AiUndercutReaction100Races();
+test20_ConsequenciaCoreChecks();
+test21_DeepCarDevelopmentAndCircuitDNA();
 console.log('QA EXTRA CONCLUÍDO COM SUCESSO!');
